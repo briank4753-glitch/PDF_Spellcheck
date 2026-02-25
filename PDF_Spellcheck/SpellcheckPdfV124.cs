@@ -10,7 +10,11 @@ using MediaBrushes = System.Windows.Media.Brushes;
 
 // ============================================================
 // SPELLCHECK v12.5 — SEMANTIC LEARNING FREEZE
+// Engine lineage: SpellcheckPdfV124
 // ============================================================
+// NOTE:
+// Class name remains SpellcheckPdfV124 for binary stability.
+// Engine versioning is controlled by policy header below.
 //
 // v12.5 POLICY
 // ------------

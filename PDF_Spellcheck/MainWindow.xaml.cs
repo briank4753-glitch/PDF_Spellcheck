@@ -305,6 +305,7 @@ namespace PDF_Spellcheck
         {
             Action<string> log = msg => AppendLog(msg);
 
+            log("⚠ DEV BRANCH ACTIVE — experimental logic enabled");
             log("🔥 RunSpellcheck() entered");
             log("🧠 Mode: BODY TEXT ONLY (no table segmentation)");
             log($"🎯 Run Mode: {ctx.RunMode}");
