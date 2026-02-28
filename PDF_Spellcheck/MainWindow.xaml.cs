@@ -1,4 +1,5 @@
-﻿using Microsoft.Win32;
+﻿using ExcelDataReader;
+using Microsoft.Win32;
 using Microsoft.WindowsAPICodePack.Dialogs;
 using System;
 using System.Collections.Generic;
@@ -166,6 +167,37 @@ namespace PDF_Spellcheck
             return pages;
         }
 
+        public static HashSet<string> LoadOptionCodes(string path)
+        {
+            var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (!File.Exists(path))
+                return result;
+
+            System.Text.Encoding.RegisterProvider(
+                System.Text.CodePagesEncodingProvider.Instance);
+
+            using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = ExcelDataReader.ExcelReaderFactory.CreateReader(stream);
+
+            var ds = reader.AsDataSet();
+            var table = ds.Tables[0];
+
+            foreach (System.Data.DataRow row in table.Rows)
+            {
+                var cell = row[0]?.ToString()?.Trim();
+
+                if (!string.IsNullOrWhiteSpace(cell) &&
+                    cell.All(char.IsLetter) &&
+                    cell.Length <= 6)
+                {
+                    result.Add(cell.ToLowerInvariant());
+                }
+            }
+
+            return result;
+        }
+
         private void LoadDictEn_Click(object sender, RoutedEventArgs e)
         {
             var dlg = new Microsoft.Win32.OpenFileDialog() { Filter = "Text files (*.txt)|*.txt|All files (*.*)|*.*" };
@@ -220,11 +252,11 @@ namespace PDF_Spellcheck
                     // place into VOCABULARY under a temporary key to be consumed
                     _currentMyTerms = allow;
 
-                    AppendLog($"Loaded my_terms: {dlg.FileName} ({allow.Count} entries)");
+                    AppendLog($"Loaded whitelist: {dlg.FileName} ({allow.Count} entries)");
                 }
                 catch (Exception ex)
                 {
-                    AppendLog($"Failed to load my_terms: {ex.Message}");
+                    AppendLog($"Failed to load whitelist: {ex.Message}");
                 }
             }
         }
@@ -319,10 +351,10 @@ namespace PDF_Spellcheck
                 // 🌐 SHARED DICTIONARY ROOT — WD Team Authority
                 // ============================================================
 
-                string bootstrapRoot =
-                    @"\\tgsh-nissan-fs\NumberedFolders\09-WD_Team\WD_Spellcheck_Dictionary";
+                //string bootstrapRoot =
+                //    @"\\tgsh-nissan-fs\NumberedFolders\09-WD_Team\WD_Spellcheck_Dictionary";
 
-                log($"🌐 Dictionary root: {bootstrapRoot}");
+                //log($"🌐 Dictionary root: {bootstrapRoot}");
 
                 // ============================================================
                 // 🌐 SHARED DICTIONARY ROOT — WD Team Authority
@@ -344,7 +376,23 @@ namespace PDF_Spellcheck
                 TryLoadDict(IOPath.Combine(dictDir, "dict_en.txt"), "english");
                 TryLoadDict(IOPath.Combine(dictDir, "dict_tech.txt"), "technical");
                 TryLoadDict(IOPath.Combine(dictDir, "dict_abbrev.txt"), "abbrev");
-                TryLoadDict(IOPath.Combine(dictDir, "my_terms.txt"), "whitelist");
+                TryLoadDict(IOPath.Combine(dictDir, "whitelist.txt"), "whitelist");
+
+                var optionCodes = LoadOptionCodes(
+                    @"P:\Wiring Diagram Info\Author Package\Option tag list\Option Tag List.xls");
+
+                if (!SpellcheckPdfV124.VOCABULARY.ContainsKey("abbrev"))
+                {
+                    SpellcheckPdfV124.VOCABULARY["abbrev"] =
+                        new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                }
+
+                SpellcheckPdfV124.OPTION_CODES.Clear();
+
+                foreach (var code in optionCodes)
+                    SpellcheckPdfV124.OPTION_CODES.Add(code);
+
+                log($"📘 Option codes loaded: {optionCodes.Count}");
 
                 SpellcheckPdfV124.RebuildMasterVocab();
 
@@ -414,24 +462,44 @@ namespace PDF_Spellcheck
 
                 Directory.CreateDirectory(ctx.OutputDir);
 
-                var outTxt = OutputPathResolver.Resolve( 
+                // Output paths (resolver-authoritative)
+                var outTxt = OutputPathResolver.Resolve(
                     ctx.RunMode == "Debug"
                         ? "spellcheck_output_DEBUG.txt"
                         : "spellcheck_output.txt");
 
-                SpellcheckPdfV124.WriteTxtReport(outTxt, IOPath.GetFileName(ctx.InputPdf), result, ctx.MinCount);
+                var evidencePdf = OutputPathResolver.Resolve(
+                    ctx.RunMode == "Debug"
+                        ? "spellcheck_output_DEBUG_evidence.pdf"
+                        : "spellcheck_output_evidence.pdf");
+
+                // Main outputs
+                SpellcheckPdfV124.WriteTxtReport(
+                    outTxt,
+                    IOPath.GetFileName(ctx.InputPdf),
+                    ctx.InputPdf,
+                    evidencePdf,
+                    result,
+                    ctx.MinCount);
+
+                log($"TXT written: {outTxt}");
+                log($"Evidence PDF written: {evidencePdf}");
+
                 if (ctx.RunMode == "Debug")
                 {
-
                     var debugTxt = OutputPathResolver.Resolve("spellcheck_debug.txt");
+                    var debugEvidencePdf = OutputPathResolver.Resolve("spellcheck_debug_evidence.pdf");
 
                     SpellcheckPdfV124.WriteTxtReport(
-                      debugTxt,
-                      IOPath.GetFileName(ctx.InputPdf),
-                      result,
-                      1);
+                        debugTxt,
+                        IOPath.GetFileName(ctx.InputPdf),
+                        ctx.InputPdf,
+                        debugEvidencePdf,
+                        result,
+                        1);
 
                     log($"Debug TXT written: {debugTxt}");
+                    log($"Debug Evidence PDF written: {debugEvidencePdf}");
 
                     var internalLog = OutputPathResolver.Resolve("internal_trace.txt");
                     SpellcheckPdfV124.WriteInternalTrace(internalLog);
@@ -475,14 +543,16 @@ namespace PDF_Spellcheck
                     log($"Zero match audit written: {zeroAudit}");
                 }
 
-                log($"Spellcheck complete. Output: {outTxt}");
-                log("✔ Idle — ready for next run");
-                log("🧭 AUTHORITY SUMMARY");
-                log($"SchemaGlue      : {SpellcheckPdfV124.AUTH_SCHEMA_GLUE}");
-                log($"StopwordGlue    : {SpellcheckPdfV124.AUTH_STOPWORD_GLUE}");
-                log($"SafeCompound    : {SpellcheckPdfV124.AUTH_SAFE_COMPOUND}");
-                log($"GluedAbbrev     : {SpellcheckPdfV124.AUTH_GLUED_ABBREV}");
-                log($"Tier0Bypass     : {SpellcheckPdfV124.AUTH_TIER0_BYPASS}");
+                Stage("AUTHORITY SUMMARY");
+
+                StageLine("SchemaGlue", SpellcheckPdfV124.AUTH_SCHEMA_GLUE);
+                StageLine("StopwordGlue", SpellcheckPdfV124.AUTH_STOPWORD_GLUE);
+                StageLine("SafeCompound", SpellcheckPdfV124.AUTH_SAFE_COMPOUND);
+                StageLine("StructuralSuppress", SpellcheckPdfV124.AUTH_STRUCTURAL_SUPPRESS);
+                StageLine("GluedAbbrev", SpellcheckPdfV124.AUTH_GLUED_ABBREV);
+                StageLine("Tier0Bypass", SpellcheckPdfV124.AUTH_TIER0_BYPASS);
+
+                StageEnd();
 
 
                 if (ctx.RunMode == "Debug" || ctx.RunMode == "Developer")
@@ -494,7 +564,27 @@ namespace PDF_Spellcheck
                     );
 
                     log("Structured TRACE CSV written.");
+
+                    Stage("LEARNING SUMMARY");
+
+                    StageLine("Namespace High", result.ManufacturerNamespaceHits
+                        .Count(kv => kv.Value >= SpellcheckPdfV124.ManufacturerHighConfidenceThreshold));
+
+                    StageLine("Namespace Low", result.ManufacturerNamespaceHits
+                        .Count(kv => kv.Value < SpellcheckPdfV124.ManufacturerHighConfidenceThreshold));
+
+                    StageLine("Total Learned", result.ManufacturerNamespaceHits.Count);
+
+                    StageEnd();
                 }
+
+                // ============================================================
+                // 🧊 FINAL ENGINE FOOTER — presentation only
+                // ============================================================
+                Stage("IDLE");
+                StageSuccess("Engine stabilized — ready for next run");
+                StageEnd(); ;
+
             }
             catch (Exception ex)
             {
@@ -521,6 +611,53 @@ namespace PDF_Spellcheck
             return "Reviewer";
         }
 
+        // ============================================================
+        // 🎛 CONSOLE STAGE RENDERER — v12.5 Aesthetic Layer
+        // Presentation only — ZERO engine impact
+        // ============================================================
+
+        private string _currentStageTheme = "";
+
+        private void Stage(string title)
+        {
+            AppendLog("");
+            AppendLog("──────────────────────────────────────────────────");
+
+            _currentStageTheme = title.ToUpperInvariant();
+            AppendLog($"🧭 {title}");
+        }
+
+        // ============================================================
+        // 🎨 STAGE LINE — Auto-aligned console output
+        // Presentation only (NO engine impact)
+        // ============================================================
+
+        private const int STAGE_LABEL_WIDTH = 18;
+
+        private void StageLine(string label, int value)
+        {
+            string padded = label.PadRight(STAGE_LABEL_WIDTH);
+            AppendLog($"   ✔ {padded} : {value}");
+        }
+        private void StageInfo(string text)
+        {
+            AppendLog($"   • {text}");
+        }
+
+        private void StageWarn(string text)
+        {
+            AppendLog($"   ⚠ {text}");
+        }
+
+        private void StageSuccess(string text)
+        {
+            AppendLog($"   ✔ {text}");
+        }
+
+        private void StageEnd()
+        {
+            AppendLog("──────────────────────────────────────────────────");
+        }
         private void AppendLog(string line)
         {
             Dispatcher.BeginInvoke(new Action(() =>
@@ -529,25 +666,64 @@ namespace PDF_Spellcheck
                 Paragraph p = new Paragraph();
                 p.Margin = new Thickness(0);   // 🚫 stop double spacing
 
-                System.Windows.Documents.Run run = new System.Windows.Documents.Run(line);
+                System.Windows.Documents.Run run = new System.Windows.Documents.Run(line)
+                {
+                    FontSize = 13.5,     // ← try 13.5 or 14 for a clean dev-console look
+                    FontFamily = new System.Windows.Media.FontFamily("Consolas") // optional but looks AMAZING here
+                };
 
                 // ==========================================================
                 // 🎨 SIMPLE COLOR RULES — Observer only
                 // ==========================================================
 
-                System.Windows.Media.Brush color = System.Windows.Media.Brushes.Black;
+                System.Windows.Media.Brush color = MediaBrushes.Black;
 
-                if (line.StartsWith("🔥") || line.StartsWith("Error"))
-                    color = MediaBrushes.Red;
+                // ----------------------------------------------------------
+                // 🎨 STAGE COLOR THEMES (v12.5 aesthetic layer)
+                // ----------------------------------------------------------
 
-                else if (line.StartsWith("✔") || line.Contains("complete"))
-                    color = MediaBrushes.Green;
-
-                else if (line.StartsWith("📄") || line.StartsWith("🔍"))
-                    color = MediaBrushes.SteelBlue;
-
-                else if (line.StartsWith("🧪") || line.StartsWith("🧠"))
+                if (_currentStageTheme.Contains("AUTHORITY"))
                     color = MediaBrushes.DarkOrange;
+
+                else if (_currentStageTheme.Contains("LEARNING"))
+                    color = MediaBrushes.DeepSkyBlue;
+
+                else if (_currentStageTheme.Contains("PROMOTION"))
+                    color = MediaBrushes.SeaGreen;
+
+                else if (_currentStageTheme.Contains("IDLE"))
+                    color = MediaBrushes.DimGray;
+
+
+                // ----------------------------------------------------------
+                // 🔧 Explicit line overrides (HIGH PRIORITY)
+                // ----------------------------------------------------------
+
+                if (line.StartsWith("🧭"))
+                {
+                    color = MediaBrushes.DarkSlateBlue;
+                    run.FontWeight = FontWeights.Bold;
+                }
+                else if (line.StartsWith("─"))
+                {
+                    color = MediaBrushes.DimGray;
+                }
+                else if (line.StartsWith("🔥") || line.StartsWith("Error"))
+                {
+                    color = MediaBrushes.Red;
+                }
+                else if (line.StartsWith("✔") || line.Contains("complete"))
+                {
+                    color = MediaBrushes.Green;
+                }
+                else if (line.StartsWith("📄") || line.StartsWith("🔍"))
+                {
+                    color = MediaBrushes.SteelBlue;
+                }
+                else if (line.StartsWith("🧪") || line.StartsWith("🧠"))
+                {
+                    color = MediaBrushes.DarkOrange;
+                }
 
                 run.Foreground = color;
 

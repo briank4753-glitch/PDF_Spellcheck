@@ -8,8 +8,7 @@
     <UseWPF>true</UseWPF>
 	  <TargetFramework>net8.0-windows</TargetFramework>
 	  <UseWPF>true</UseWPF>
-	  <UseWindowsForms>true</UseWindowsForms>
-
+	
   </PropertyGroup>
 
   <ItemGroup>
@@ -29,6 +28,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="ExcelDataReader" Version="3.8.0" />
+    <PackageReference Include="ExcelDataReader.DataSet" Version="3.8.0" />
+    <PackageReference Include="itext.bouncy-castle-adapter" Version="9.5.0" />
+    <PackageReference Include="itext7" Version="9.5.0" />
     <PackageReference Include="PdfPig" Version="0.1.13" />
     <PackageReference Include="WindowsAPICodePack-Shell" Version="1.1.1" />
   </ItemGroup>
