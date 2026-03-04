@@ -9,7 +9,7 @@ namespace PDF_Spellcheck
     /// </summary>
     public static class DialogService
     {
-        public static string PickFile(string filter)
+        public static string? PickFile(string filter)
         {
             var dlg = new Microsoft.Win32.OpenFileDialog
             {
@@ -20,7 +20,7 @@ namespace PDF_Spellcheck
             return dlg.ShowDialog() == true ? dlg.FileName : null;
         }
 
-        public static string PickFolder()
+        public static string? PickFolder()
         {
             var dlg = new CommonOpenFileDialog
             {

@@ -1,3 +1,4 @@
+using ExcelDataReader.Log.Logger;
 using iText.IO.Codec.Brotli.Dec;
 using MS.WindowsAPICodePack.Internal;
 using System;
@@ -8,6 +9,7 @@ using System.Text.RegularExpressions;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
 using UglyToad.PdfPig.Tokens;
+using static iText.StyledXmlParser.Jsoup.Select.Evaluator;
 using static PDF_Spellcheck.SpellcheckPdfV124;
 using MediaBrushes = System.Windows.Media.Brushes;
 
@@ -36,15 +38,81 @@ namespace PDF_Spellcheck
     public static class SpellcheckPdfV124
     {
         public static readonly Dictionary<string, HashSet<string>> VOCABULARY =
-            new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase)
+             new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase)
+             {
+                 ["english"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                 ["technical"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                 ["abbrev"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                 ["common_base"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                 ["whitelist"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                 ["option_codes"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase),  // ✅ ADD
+             };
+
+        public static void AuditEnglishDictionaryFragments(string outputPath)
+        {
+            var english = VOCABULARY["english"];
+
+            var lines = new List<string>();
+            lines.Add("word\tlength\tprefix_count\texample_extensions");
+
+            foreach (var word in english.OrderBy(w => w))
             {
-                // ["phrases"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-                ["english"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-                ["technical"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-                ["abbrev"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-                ["common_base"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-                ["whitelist"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-            };
+                if (word.Length > 4)
+                    continue;
+
+                // Count how many longer words start with this word
+                var matches = english
+                    .Where(w => w.Length > word.Length &&
+                                w.StartsWith(word, StringComparison.OrdinalIgnoreCase))
+                    .Take(10)
+                    .ToList();
+
+                int count = english.Count(w =>
+                    w.Length > word.Length &&
+                    w.StartsWith(word, StringComparison.OrdinalIgnoreCase));
+
+                if (count >= 5) // threshold — adjust if needed
+                {
+                    string examples = string.Join(", ", matches);
+                    lines.Add($"{word}\t{word.Length}\t{count}\t{examples}");
+                }
+            }
+
+            File.WriteAllLines(outputPath, lines);
+        }
+
+        private static bool _coreDictsLoaded = false;
+
+        public static void MarkCoreDictionariesLoaded()
+        {
+            _coreDictsLoaded = true;
+        }
+
+        public static void EnsureCoreDictionariesLoaded()
+        {
+            // Keep the call site unchanged, but turn it into a validation-only guard.
+            if (_coreDictsLoaded) return;
+
+            bool hasEnglish = VOCABULARY.TryGetValue("english", out var en) && en.Count > 0;
+            bool hasTechnical = VOCABULARY.TryGetValue("technical", out var te) && te.Count > 0;
+            bool hasAbbrev = VOCABULARY.TryGetValue("abbrev", out var ab) && ab.Count > 0;
+            bool hasWhitelist = VOCABULARY.TryGetValue("whitelist", out var wl) && wl.Count > 0;
+
+            if (hasEnglish && hasTechnical && hasAbbrev && hasWhitelist)
+            {
+                _coreDictsLoaded = true;
+
+                if (DEBUG_TRACE)
+                    Trace($"DICT_GUARD OK en={en.Count} tech={te.Count} abbrev={ab.Count} white={wl.Count}");
+
+                return;
+            }
+
+            throw new InvalidOperationException(
+                $"Core dictionaries not loaded. " +
+                $"english={hasEnglish}, technical={hasTechnical}, abbrev={hasAbbrev}, whitelist={hasWhitelist}"
+            );
+        }
 
         // ============================================================
         // ⚡ NORMALIZATION CACHE — Observer Safe (Performance Only)
@@ -136,6 +204,28 @@ namespace PDF_Spellcheck
             return int.MaxValue; // effectively "no connector section"
         }
 
+        public static void LoadOptionCodesFromList(IEnumerable<string> codes)
+        {
+            if (!VOCABULARY.ContainsKey("option_codes"))
+                VOCABULARY["option_codes"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            VOCABULARY["option_codes"].Clear();
+
+            foreach (var c in codes ?? Array.Empty<string>())
+            {
+                var norm = NormalizeToken(c);
+                if (!string.IsNullOrWhiteSpace(norm))
+                    VOCABULARY["option_codes"].Add(norm);
+            }
+
+            // do NOT add option_codes into MASTER_VOCAB_CACHE (keep separate)
+            // but cache rebuild is fine if you want consistency for other dicts:
+            RebuildMasterVocab();
+
+            if (DEBUG_TRACE)
+                Trace($"OPTION_CODES loaded={VOCABULARY["option_codes"].Count}");
+        }
+
         public static void ResetTrace()
         {
             if (!DEBUG_TRACE) return;
@@ -162,10 +252,7 @@ namespace PDF_Spellcheck
             Trace($"MASTER_HAS lhair={MASTER_VOCAB_CACHE.Contains("lhair")}");
         }
 
-        // ============================================================
-        // 📊 LEARNING SUMMARY — v12.5 Observer Only
-        // Freeze-safe: NO pipeline impact
-        // ============================================================
+
         // ============================================================
         // 📊 LEARNING SUMMARY — v12.5 Observer Only
         // ============================================================
@@ -242,10 +329,18 @@ namespace PDF_Spellcheck
         public static readonly HashSet<string> TRACE_WATCH =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
+                "steeering",
                 "contol",
+                "countrol",
                 "tranceiver",
+                "supllyterminal",
                 "suplly",
                 "swith",
+                "sensterminal",
+                "sens",
+                "inteigent",
+                "heaterignitiom",
+                "ignitiom",
             };
 
         private static bool IsWatched(string norm)
@@ -270,7 +365,12 @@ namespace PDF_Spellcheck
                     .Concat(VOCABULARY["whitelist"]),
                 StringComparer.OrdinalIgnoreCase);
 
-        public static HashSet<string> OPTION_CODES =
+        private static HashSet<string> OPTION_CODES =>
+           VOCABULARY.TryGetValue("option_codes", out var set)
+               ? set
+               : EMPTY_SET;
+
+        private static readonly HashSet<string> EMPTY_SET =
             new(StringComparer.OrdinalIgnoreCase);
 
         private static readonly Regex TokenRe =
@@ -303,29 +403,13 @@ namespace PDF_Spellcheck
                     StringComparer.OrdinalIgnoreCase);
         }
 
-        // ============================================================
-        // 🧩 MULTI DOMAIN COMPOUND DETECTOR — Freeze Safe
-        // ============================================================
-        private static bool IsMultiDomainCompound(string norm)
+        private static readonly string[] SCHEMA_SUFFIXES =
         {
-            if (norm.Length < 8) return false;
-
-            for (int i = 4; i <= norm.Length - 4; i++)
-            {
-                var left = norm.Substring(0, i);
-                var right = norm.Substring(i);
-
-                if (left.Length >= 4 &&
-                    right.Length >= 4 &&
-                    MASTER_VOCAB_CACHE.Contains(left) &&
-                    MASTER_VOCAB_CACHE.Contains(right))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
+            "terminal",
+            "connector",
+            "joint",
+            "bus"
+        };
         public static string NormalizeToken(string text)
         {
             if (string.IsNullOrEmpty(text)) return string.Empty;
@@ -334,9 +418,21 @@ namespace PDF_Spellcheck
             t = t.Replace("–", "-").Replace("—", "-");
             t = t.Replace("-", "").Replace("/", "").Replace(" ", "");
 
+            // ------------------------------------------------------------
+            // Schema suffix split (terminal / connector / joint / bus)
+            // ------------------------------------------------------------
+            foreach (var suf in SCHEMA_SUFFIXES)
+            {
+                if (t.EndsWith(suf) && t.Length > suf.Length + 2)
+                {
+                    var left = t.Substring(0, t.Length - suf.Length);
+                    return left;
+                }
+            }
+
             return t;
         }
-
+      
         private static string NormalizeCached(string raw)
         {
             if (string.IsNullOrEmpty(raw))
@@ -379,6 +475,28 @@ namespace PDF_Spellcheck
             RebuildMasterVocab();        // ⭐ GUARANTEED FRESH CACHE
             return set;
         }
+        // 3/2/2026
+        private static bool IsCompoundOfRealWords(string norm)
+        {
+            if (norm.Length < 6) return false;
+
+            const int MIN_PART = 2;
+
+            for (int i = MIN_PART; i <= norm.Length - MIN_PART; i++)
+            {
+                var left = norm.Substring(0, i);
+                var right = norm.Substring(i);
+
+                bool leftReal = MASTER_VOCAB_CACHE.Contains(left);
+                bool rightReal = MASTER_VOCAB_CACHE.Contains(right);
+
+                if (leftReal && rightReal)
+                    return true;
+            }
+
+            return false;
+        }
+
         private static bool LooksLikeNumericSuffixIdentifier(string norm)
         {
             // relay1, motor2, sensor3, etc.
@@ -631,11 +749,12 @@ namespace PDF_Spellcheck
 
         public static SpellcheckResult SpellcheckTokensWithPages(
             List<(int page, string text)> pageTexts,
-            HashSet<string> dictionary,
             HashSet<string> allowTerms,
             int minLen,
             Action<string>? progress = null)
         {
+            EnsureCoreDictionariesLoaded();
+
             int connectorStartPage = FindConnectorStartPage(pageTexts);
 
             Trace($"CONNECTOR_START_PAGE={connectorStartPage}");
@@ -643,7 +762,7 @@ namespace PDF_Spellcheck
             ResetTrace();
 
             Trace($"MASTER_VOCAB_CACHE size={MASTER_VOCAB_CACHE.Count}");
-            Trace($"DICT_HAS steering={dictionary.Contains("steering")}");
+            Trace($"DICT_HAS steering={VOCABULARY["english"].Contains("steering")}");
             Trace($"TECH_HAS steering={VOCABULARY["technical"].Contains("steering")}");
             Trace($"MASTER_HAS steering={MASTER_VOCAB_CACHE.Contains("steering")}");
 
@@ -654,7 +773,7 @@ namespace PDF_Spellcheck
 
             Trace("==================================================");
             Trace("TRACE START — SpellcheckTokensWithPages");
-            Trace($"minLen={minLen} allowTerms={allowTerms?.Count ?? 0} dictSize={dictionary?.Count ?? 0}");
+            Trace($"minLen={minLen} allowTerms={allowTerms?.Count ?? 0} masterSize={MASTER_VOCAB_CACHE.Count}");
             Trace($"timestamp={DateTime.Now:yyyy-MM-dd HH:mm:ss}");
             Trace("==================================================");
 
@@ -684,15 +803,43 @@ namespace PDF_Spellcheck
                     var t = BasicClean(tok);
                     var norm = NormalizeCached(tok);
 
+                    var reason = "";
+
+                    // --------------------------------------------------
+                    // WORD + TYPO GLUE DETECTION (e.g., heaterignitiom)
+                    // --------------------------------------------------
+
+                    //if (norm.Length >= 10)
+                    //{
+                       // var typoSegment = DetectWordPlusTypo(norm);
+                       // if (typoSegment != null)
+                        //{
+                           // Trace($"WORD_TYPO_SPLIT '{norm}' -> '{typoSegment}'");
+
+                           // norm = typoSegment;
+                            //reason = "edit_distance_typo";
+                            //TRACE_EDIT_DISTANCE++;
+                        //}
+                   // }
+
                     // ============================================================
                     // 🧠 MASTER VOCABULARY AUTHORITY (freeze-safe)
                     // ============================================================
-                    if (dictionary.Contains(norm) ||
+
+                    if (VOCABULARY["english"].Contains(norm) ||
                         allowTerms.Contains(norm) ||
                         VOCABULARY["technical"].Contains(norm) ||
                         VOCABULARY["abbrev"].Contains(norm) ||
                         VOCABULARY["whitelist"].Contains(norm))
                     {
+                        TraceWatch(
+                            $"MASTER_SKIP (treated as vocab) EN={VOCABULARY["english"].Contains(norm)} " +
+                            $"TECH={VOCABULARY["technical"].Contains(norm)} " +
+                            $"ABBR={VOCABULARY["abbrev"].Contains(norm)} " +
+                            $"WHITE={VOCABULARY["whitelist"].Contains(norm)} " +
+                            $"DICT_PARAM={VOCABULARY["english"].Contains(norm)}",
+                            norm);
+
                         string lexClass =
                             VOCABULARY["whitelist"].Contains(norm) ? "whitelist_word" :
                             VOCABULARY["technical"].Contains(norm) ? "technical_word" :
@@ -710,7 +857,44 @@ namespace PDF_Spellcheck
 
                     var tokenCtx = new TokenContext(tok, norm, pageNo);
                     var semanticClass = ClassifyTokenSemantic(tokenCtx);
+                    // ------------------------------------------------------------
+                    // 🛑 LEXICAL SAFETY OVERRIDE
+                    // If token is pure alphabetic and not in MASTER,
+                    // do NOT allow structural or compound semantic classes
+                    // to override lexical analysis.
+                    // ------------------------------------------------------------
+                    if (!MASTER_VOCAB_CACHE.Contains(norm)
+                        && norm.All(char.IsLetter))
+                    {
+                        if (semanticClass == "connector_schema_chain"
+                            || semanticClass == "compound_glue"
+                            || semanticClass == "structural_layout_chain")
+                        {
+                            semanticClass = "unknown_semantic";
+                        }
+                    }
                     Trace($"SEMANTIC norm='{norm}' class='{semanticClass}'");
+
+                    // ============================================================
+                    // 🧠 SIMPLE PLURAL ACCEPTANCE (v12.5.2)
+                    // Must run AFTER master vocab check
+                    // Must run BEFORE edit-distance logic
+                    // ============================================================
+
+                    if (norm.EndsWith("s") && norm.Length > 3)
+                    {
+                        var singular = norm.Substring(0, norm.Length - 1);
+
+                        if (VOCABULARY["english"].Contains(singular) ||
+                            VOCABULARY["technical"].Contains(singular) ||
+                            VOCABULARY["whitelist"].Contains(singular) ||
+                            VOCABULARY["abbrev"].Contains(singular))
+                        {
+                            result.SemanticTelemetry[norm] = "plural_vocab_match";
+                            TraceCSV("MASTER", "plural_word", norm, "plural_match");
+                            continue;
+                        }
+                    }
 
 
                     // ------------------------------------------------------------
@@ -726,16 +910,36 @@ namespace PDF_Spellcheck
                         semanticClass = "numeric_suffix_identifier";
                     }
 
+                    // 🔒 FINAL LEXICAL SAFETY GUARD
+                    if (!MASTER_VOCAB_CACHE.Contains(norm)
+                        && norm.All(char.IsLetter)
+                        && semanticClass != null
+                        && semanticClass.StartsWith("connector_schema_", StringComparison.Ordinal))
+                    {
+                        semanticClass = "unknown_semantic";
+                    }
+
+
+
                     TraceWatch($"SEEN raw='{tok}'", norm);
                     TraceWatch($"TOK raw='{tok}' norm='{norm}' page={pageNo}", norm);
                     TraceCSV("SEEN", "raw", tok, $"norm={norm}");
                     TraceCSV("TOK", "norm", norm, "", $"page={pageNo}");
                     TraceCSV("NORMALIZE", "map", tok, "", $"→{norm}");
 
+                    // 🔒 Protect real lexical candidates from structural hijack
+                    if (!MASTER_VOCAB_CACHE.Contains(norm)
+                        && norm.All(char.IsLetter))
+                    {
+                        if (semanticClass != null &&
+                            semanticClass.StartsWith("connector_schema_", StringComparison.Ordinal))
+                        {
+                            semanticClass = "unknown_semantic";
+                        }
+                    }
+
                     // ------------------------------------------------------------
                     // 🧠 SEMANTIC-AWARE REJECT GATE (v12.5 LEARNING SAFE)
-                    // Allow structural / connector namespace tokens to bypass
-                    // numeric rejection so learning can observe them.
                     // ------------------------------------------------------------
                     bool allowStructuralBypass =
                            semanticClass == "connector_namespace"
@@ -755,13 +959,14 @@ namespace PDF_Spellcheck
                         result.TokenDecisions[t] = "option_code";
                         continue;
                     }
-
-                    if (!allowStructuralBypass && RejectToken(norm, dictionary))
+                    TraceWatch($"REJECT_CHECK allowStructuralBypass={allowStructuralBypass}", norm);
+                    if (!allowStructuralBypass && RejectToken(norm))
                     {
                         TRACE_REJECTED++;
                         Trace($"CHECK RejectToken('{tok}')");
                         result.TokenDecisions[t] = "rejected_by_heuristic";
                         Trace($"REJECTED_BY_HEURISTIC norm='{norm}' raw='{tok}'");
+                        TraceWatch("REJECTED_BY_HEURISTIC", norm);
                         continue;
                     }
 
@@ -919,19 +1124,45 @@ namespace PDF_Spellcheck
                         continue;
                     }
 
-                    if (dictionary.Contains(norm))
+                    if (VOCABULARY["english"].Contains(norm))
                     {
-                        result.TokenDecisions[t] = "dictionary_word";
+                        result.TokenDecisions[t] = "master_vocab_word";
                         continue;
                     }
 
                     if (IsWatched(norm))
                     {
                         Trace($"WATCH_DICT_CHECK norm='{norm}' " +
-                              $"EN={VOCABULARY["english"].Contains("control")} " +
-                              $"TECH={VOCABULARY["technical"].Contains("control")} " +
-                              $"DICT_PARAM={dictionary.Contains("control")} " +
-                              $"MASTER={MASTER_VOCAB_CACHE.Contains("control")}");
+                              $"EN={VOCABULARY["english"].Contains(norm)} " +
+                              $"TECH={VOCABULARY["technical"].Contains(norm)} " +
+                              $"DICT_PARAM={VOCABULARY["english"].Contains(norm)}" +
+                              $"MASTER={MASTER_VOCAB_CACHE.Contains(norm)}");
+                    }
+
+                    // ------------------------------------------------------------
+                    // 🔌 SINGLE-LETTER SCHEMA PREFIX GLUE
+                    // ------------------------------------------------------------
+                    if (norm.Length > 8
+                        && norm.All(char.IsLetter))
+                    {
+                        string suffix = norm.Substring(1);
+
+                        if (MASTER_VOCAB_CACHE.Contains(suffix)
+                            && (suffix == "terminal" || suffix == "connector"))
+                        {
+                            semanticClass = "connector_schema_prefix_glue";
+                            continue; // skip edit-distance entirely
+                        }
+                    }
+
+                    // --------------------------------------------------
+                    // OCR garbage guard
+                    // --------------------------------------------------
+                    if (LooksLikeOcrGarbage(norm))
+                    {
+                        Trace($"OCR_SUPPRESS '{norm}'");
+                        result.TokenDecisions[t] = "OCR_Garbage";
+                        continue;
                     }
 
                     string? match = null;
@@ -941,24 +1172,52 @@ namespace PDF_Spellcheck
                     // ------------------------------------------------------------
 
                     bool isStructural =
-                           semanticClass?.Contains("stopword") == true
-                        || semanticClass?.Contains("structural") == true
-                        || semanticClass?.StartsWith("connector_") == true
-                        || semanticClass?.Contains("layout") == true
-                        || semanticClass?.Contains("numeric_suffix_identifier") == true;
+                              semanticClass == "structural_layout_chain"
+                           || semanticClass == "layout_matrix_glue"
+                           || semanticClass == "numeric_suffix_identifier"
+                           || semanticClass == "connector_namespace"
+                           || semanticClass == "connector_layout_glue";
 
                     // Abbrev guard
                     bool isKnownAbbrev = VOCABULARY["abbrev"].Contains(norm);
-                    bool isShortAllLetters = norm.Length <= 4 && norm.All(char.IsLetter);
+                    bool isShortAllLetters = norm.Length <= 3 && norm.All(char.IsLetter);
 
-                    // Only lexical tokens get edit-distance
-                    if (!isStructural && !isKnownAbbrev && !isShortAllLetters)
+                    // ------------------------------------------------------------
+                    // 🧠 SIMPLE MORPHOLOGY GUARD (Plural Support)
+                    // ------------------------------------------------------------
+
+                    // HARD MASTER VOCAB GUARD
+                    // Never run edit-distance on known valid words
+                    if (!MASTER_VOCAB_CACHE.Contains(norm)
+                        && semanticClass != "compound_glue")
                     {
-                        match = FindEditDistanceOneMatch(norm, dictionary);
+                        // If plural form matches singular in dictionary, skip edit-distance
+                        if (norm.EndsWith("s") && norm.Length > 3)
+                        {
+                            var singular = norm.Substring(0, norm.Length - 1);
+
+                            if (!MASTER_VOCAB_CACHE.Contains(singular)
+                                && !isStructural
+                                && !isKnownAbbrev
+                                && !isShortAllLetters)
+                            {
+                                Trace($"EDIT_CHECK token='{norm}'");
+                                match = FindEditDistanceOneMatch(norm, MASTER_VOCAB_CACHE);
+                            }
+                        }
+                        else if (!isStructural
+                            && !isKnownAbbrev
+                            && !isShortAllLetters)
+                        {
+                            Trace($"EDIT_CHECK token='{norm}'");
+                            match = FindEditDistanceOneMatch(norm, MASTER_VOCAB_CACHE);
+                        }
                     }
 
                     if (match != null)
                     {
+                        Console.WriteLine($"EDIT_MATCH {norm} -> {match}");
+                        Trace($"EDIT_MATCH token='{norm}' matched='{match}'");
                         var classificationReason = ClassifyEditDistanceToken(norm);
 
                         if (classificationReason == "tier0_identifier")
@@ -986,6 +1245,12 @@ namespace PDF_Spellcheck
                                 result.Pages[norm] = new HashSet<int>();
 
                             result.Pages[norm].Add(pageNo);
+                            if (!VISUAL_HITS.TryGetValue(norm, out var set))
+                            {
+                                set = new HashSet<int>();
+                                VISUAL_HITS[norm] = set;
+                            }
+                            set.Add(pageNo);
                         }
                         if (IsWatched(norm))
                         {
@@ -996,6 +1261,16 @@ namespace PDF_Spellcheck
                     }
 
                     Trace($"TOK raw='{tok}' norm='{norm}' page={pageNo}");
+
+                    // --------------------------------------------------
+                    // OCR garbage suppression
+                    // --------------------------------------------------
+                    if (LooksLikeOcrGarbage(norm))
+                    {
+                        TRACE_AUTHORITY_SUPPRESSED++;
+                        result.TokenDecisions[t] = "OCR_Garbage";
+                        continue;
+                    }
 
                     if (IsAlpha(norm) && norm.Length >= minLen)
                     {
@@ -1030,6 +1305,12 @@ namespace PDF_Spellcheck
                             result.Pages[norm] = new HashSet<int>();
 
                         result.Pages[norm].Add(pageNo);
+                        if (!VISUAL_HITS.TryGetValue(norm, out var set))
+                        {
+                            set = new HashSet<int>();
+                            VISUAL_HITS[norm] = set;
+                        }
+                        set.Add(pageNo);
 
                         result.SurvivorReasons[norm] = authorityReason;
                         result.TokenDecisions[t] = "unrecognized_word";
@@ -1039,6 +1320,8 @@ namespace PDF_Spellcheck
                 }
             }
             WriteLearningSummary(result);
+            SpellcheckPdfV124.AuditEnglishDictionaryFragments(
+                       OutputPathResolver.Resolve("dict_en_fragment_audit.txt"));
             return result;
         }
 
@@ -1071,90 +1354,110 @@ namespace PDF_Spellcheck
             "on", "to", "with", "from", "for", "and", "of"
         };
 
-        private static bool IsSafePart(
-            string part,
-            HashSet<string> dictEn,
-            HashSet<string> dictTech,
-            HashSet<string> dictAbbrev)
+        //private static bool IsSafePart(
+        //    string part,
+        //    HashSet<string> dictEn,
+        //    HashSet<string> dictTech,
+        //    HashSet<string> dictAbbrev)
+        //{
+        //    if (string.IsNullOrWhiteSpace(part)) return false;
+        //    if (part.Length == 1) return false; // avoids "a"+"terminal" type glue
+        //    if (STOPWORD_GLUE.Contains(part))
+        //        return true;
+
+        //    return dictAbbrev.Contains(part) || dictTech.Contains(part) || dictEn.Contains(part);
+        //}
+
+        //private static bool LooksLikeSafeCompoundAuthority(
+        //    string norm,
+        //    HashSet<string> dictEn,
+        //    HashSet<string> dictTech,
+        //    HashSet<string> dictAbbrev,
+        //    out string reason)
+        //{
+        //    reason = "";
+
+        //    if (norm.Length < 6) return false;
+
+        //    const int MIN_PART = 2;
+
+        //    for (int i = MIN_PART; i <= norm.Length - MIN_PART; i++)
+        //    {
+        //        var left = norm.Substring(0, i);
+        //        var right = norm.Substring(i);
+
+        //        bool leftReal =
+        //            dictTech.Contains(left)
+        //            || (dictEn.Contains(left) && !IsBlockedCompoundFragment(left));
+
+        //        bool rightReal =
+        //               dictTech.Contains(right)
+        //            || (dictEn.Contains(right) && !IsBlockedCompoundFragment(right));
+
+        //        bool leftAbbrev = dictAbbrev.Contains(left);
+        //        bool rightAbbrev = dictAbbrev.Contains(right);
+
+        //        bool leftStop = STOPWORD_GLUE.Contains(left);
+        //        bool rightStop = STOPWORD_GLUE.Contains(right);
+
+        //        // ----------------------------------------------------
+        //        // abbrev + real
+        //        // ----------------------------------------------------
+        //        if (leftAbbrev && rightReal)
+        //        {
+        //            reason = "safe_compound_abbrev_real";
+        //            return true;
+        //        }
+
+        //        // ----------------------------------------------------
+        //        // real + abbrev
+        //        // ----------------------------------------------------
+        //        if (leftReal && rightAbbrev)
+        //        {
+        //            reason = "safe_compound_real_abbrev";
+        //            return true;
+        //        }
+
+        //        // ----------------------------------------------------
+        //        // abbrev + stopword  (rhto)
+        //        // ----------------------------------------------------
+        //        if (leftAbbrev && rightStop)
+        //        {
+        //            reason = "safe_compound_abbrev_stopword";
+        //            return true;
+        //        }
+
+        //        // ----------------------------------------------------
+        //        // real + real
+        //        // ----------------------------------------------------
+        //        if (leftReal && rightReal)
+        //        {
+        //            reason = "safe_compound_dictionary_dictionary";
+        //            return true;
+        //        }
+        //    }
+
+        //    return false;
+        //}
+
+        // ============================================================
+        // 🔎 Fragment Guard (Authority layer only)
+        // Blocks short dictionary stems from enabling safe compounds
+        // ============================================================
+        private static bool IsBlockedCompoundFragment(string s)
         {
-            if (string.IsNullOrWhiteSpace(part)) return false;
-            if (part.Length == 1) return false; // avoids "a"+"terminal" type glue
-            if (STOPWORD_GLUE.Contains(part))
-                return true;
+            if (string.IsNullOrWhiteSpace(s)) return true;
 
-            return dictAbbrev.Contains(part) || dictTech.Contains(part) || dictEn.Contains(part);
-        }
+            // Only care about very short alphabetic fragments
+            if (s.Length > 4) return false;
+            if (!s.All(char.IsLetter)) return false;
 
-        private static bool LooksLikeSafeCompoundAuthority(
-            string norm,
-            HashSet<string> dictEn,
-            HashSet<string> dictTech,
-            HashSet<string> dictAbbrev,
-            out string reason)
-        {
-            reason = "";
-
-            if (norm.Length < 6) return false;
-
-            const int MIN_PART = 2;
-
-            for (int i = MIN_PART; i <= norm.Length - MIN_PART; i++)
-            {
-                var left = norm.Substring(0, i);
-                var right = norm.Substring(i);
-
-                bool leftReal =
-                       dictEn.Contains(left)
-                    || dictTech.Contains(left);
-
-                bool rightReal =
-                       dictEn.Contains(right)
-                    || dictTech.Contains(right);
-
-                bool leftAbbrev = dictAbbrev.Contains(left);
-                bool rightAbbrev = dictAbbrev.Contains(right);
-
-                bool leftStop = STOPWORD_GLUE.Contains(left);
-                bool rightStop = STOPWORD_GLUE.Contains(right);
-
-                // ----------------------------------------------------
-                // abbrev + real
-                // ----------------------------------------------------
-                if (leftAbbrev && rightReal)
-                {
-                    reason = "safe_compound_abbrev_real";
-                    return true;
-                }
-
-                // ----------------------------------------------------
-                // real + abbrev
-                // ----------------------------------------------------
-                if (leftReal && rightAbbrev)
-                {
-                    reason = "safe_compound_real_abbrev";
-                    return true;
-                }
-
-                // ----------------------------------------------------
-                // abbrev + stopword  (rhto)
-                // ----------------------------------------------------
-                if (leftAbbrev && rightStop)
-                {
-                    reason = "safe_compound_abbrev_stopword";
-                    return true;
-                }
-
-                // ----------------------------------------------------
-                // real + real
-                // ----------------------------------------------------
-                if (leftReal && rightReal)
-                {
-                    reason = "safe_compound_dictionary_dictionary";
-                    return true;
-                }
-            }
-
-            return false;
+            // Known high-risk stems
+            return s is
+                "a" or "an" or "in" or "on" or "to" or "of" or "for" or "from" or "with"
+                or "con" or "cont" or "com" or "co"
+                or "sen" or "sens"
+                or "tol";
         }
 
         private static readonly HashSet<string> STRUCTURAL_UNITS =
@@ -1194,125 +1497,222 @@ namespace PDF_Spellcheck
             return true;
         }
 
-        private static bool LooksLikeGluedDictionaryWord(string norm)
+        private static string? DetectWordPlusTypo(string norm)
         {
-            if (norm.Length < 6) return false;
-
-            const int MIN_PART = 2;
-
             var dict = VOCABULARY["english"];
             var tech = VOCABULARY["technical"];
-            var abbr = VOCABULARY["abbrev"];
 
-            for (int i = MIN_PART; i <= norm.Length - MIN_PART; i++)
+            if (dict.Contains(norm) || tech.Contains(norm))
+                return null;
+
+            for (int i = 3; i < norm.Length - 3; i++)
             {
                 var left = norm.Substring(0, i);
                 var right = norm.Substring(i);
 
-                // 🔒 Strict: abbrev must be meaningful length
-                bool leftAbbrev = abbr.Contains(left) && left.Length >= 3;
-                bool rightReal = dict.Contains(right) || tech.Contains(right);
+                bool leftWord = dict.Contains(left) || tech.Contains(left);
+                bool rightWord = dict.Contains(right) || tech.Contains(right);
 
-                if (leftAbbrev && rightReal)
+                // safe compound
+                if (leftWord && rightWord)
+                    return null;
+
+                // word + typo
+                if (leftWord && !rightWord)
                 {
-                    if (IsWatched(norm))
-                        Trace($"GLUED_FIRE norm='{norm}' left='{left}' right='{right}' leftAbbrev={leftAbbrev} rightReal={rightReal}");
+                    var match = FindEditDistanceOneMatch(right, MASTER_VOCAB_CACHE);
+                    if (match != null)
+                        return right;
+                }
 
-                    Trace($"GLUED_SUPPRESS norm='{norm}' split='{left}+{right}'");
-                    return true;
+                // typo + word
+                if (!leftWord && rightWord)
+                {
+                    var match = FindEditDistanceOneMatch(left, MASTER_VOCAB_CACHE);
+                    if (match != null)
+                        return left;
                 }
             }
 
-            return false;
+            return null;
         }
-        private static bool LooksLikeStopwordGlue(string norm)
+
+        private static bool IsPrefixNoise(string norm)
         {
+            if (norm.Length < 5)
+                return false;
+
             var dict = VOCABULARY["english"];
             var tech = VOCABULARY["technical"];
 
-            const int MIN_LEFT = 2;
-
-            for (int i = MIN_LEFT; i < norm.Length; i++)
+            // --------------------------------------------------
+            // 1️⃣ existing prefix test
+            // --------------------------------------------------
+            for (int i = 1; i <= 2; i++)
             {
-                var left = norm.Substring(0, i);
+                if (norm.Length <= i) break;
+
                 var right = norm.Substring(i);
 
-                bool leftReal = dict.Contains(left) || tech.Contains(left);
-                bool rightReal = dict.Contains(right) || tech.Contains(right);
-
-                bool leftStop = STOPWORD_GLUE.Contains(left);
-                bool rightStop = STOPWORD_GLUE.Contains(right);
-
-                // REAL + STOPWORD
-                if (leftReal && rightStop)
-                {
-                    Trace($"STOPWORD_GLUE norm='{norm}' split='{left}+{right}'");
-                    TraceCSV("AUTHORITY", "suppress", norm, "unrecognized_word", "stopword_glue");
-                    return true;
-                }
-
-                // STOPWORD + REAL   ⭐ THIS IS WHAT YOUR DATA NEEDS
-                if (leftStop && rightReal)
-                {
-                    Trace($"STOPWORD_GLUE norm='{norm}' split='{left}+{right}'");
-                    TraceCSV("AUTHORITY", "suppress", norm, "unrecognized_word", "stopword_glue");
-                    return true;
-                }
-
+                if (dict.Contains(right) || tech.Contains(right))
+                    Trace($"SECOND_PASS_NOISE norm='{norm}'"); 
+                return true;
             }
 
+            // --------------------------------------------------
+            // 2️⃣ repeated chunk pattern (OCR echo)
+            // examples: ecec, ucucuc, rorovgvg
+            // --------------------------------------------------
+            if (norm.Length >= 4)
+            {
+                int half = norm.Length / 2;
+
+                if (norm.Substring(0, half) == norm.Substring(half))
+                    Trace($"SECOND_PASS_NOISE norm='{norm}'"); 
+                return true;
+            }
+
+            // --------------------------------------------------
+            // 3️⃣ very low vowel density (OCR garbage)
+            // examples: vkvd, swsw, hrst, ucucucxx
+            // --------------------------------------------------
+            int vowels = norm.Count(c => "aeiou".Contains(char.ToLowerInvariant(c)));
+
+            if (norm.Length >= 5 && vowels <= 1)
+                Trace($"SECOND_PASS_NOISE norm='{norm}'"); 
+            return true;
+
+            // --------------------------------------------------
+            // 4️⃣ repeated 2-character pattern (swsw, ecec)
+            // --------------------------------------------------
+            if (norm.Length == 4)
+            {
+                if (norm.Substring(0, 2) == norm.Substring(2, 2))
+                    Trace($"SECOND_PASS_NOISE norm='{norm}'"); 
+                return true;
+            }
             return false;
         }
 
-        private static bool LooksLikeStopwordCompound(string norm)
-        {
-            var dict = VOCABULARY["english"];
-            var tech = VOCABULARY["technical"];
-            var white = VOCABULARY["whitelist"];
+        //private static bool LooksLikeGluedDictionaryWord(string norm)
+        //{
+        //    if (norm.Length < 6) return false;
 
-            // ⭐ Handle REALWORD + STOPWORD (suffix)
-            foreach (var stop in STOPWORD_GLUE)
-            {
-                if (norm.EndsWith(stop) && norm.Length > stop.Length + 2)
-                {
-                    var left = norm.Substring(0, norm.Length - stop.Length);
+        //    const int MIN_PART = 2;
 
-                    bool leftReal =
-                        VOCABULARY["english"].Contains(left) ||
-                        VOCABULARY["technical"].Contains(left) ||
-                        VOCABULARY["whitelist"].Contains(left);
+        //    var dict = VOCABULARY["english"];
+        //    var tech = VOCABULARY["technical"];
+        //    var abbr = VOCABULARY["abbrev"];
 
-                    if (leftReal)
-                    {
-                        Trace($"STOPWORD_SUFFIX norm='{norm}' split='{left}+{stop}'");
-                        return true;
-                    }
-                }
-            }
+        //    for (int i = MIN_PART; i <= norm.Length - MIN_PART; i++)
+        //    {
+        //        var left = norm.Substring(0, i);
+        //        var right = norm.Substring(i);
 
-            foreach (var stop in STOPWORD_GLUE)
-            {
-                int idx = norm.IndexOf(stop, StringComparison.Ordinal);
-                if (idx < 2) continue;
+        //        // 🔒 Strict: abbrev must be meaningful length
+        //        bool leftAbbrev = abbr.Contains(left) && left.Length >= 3;
+        //        bool rightReal = dict.Contains(right) || tech.Contains(right);
 
-                int rightLen = norm.Length - (idx + stop.Length);
-                if (rightLen < 2) continue;
+        //        if (leftAbbrev && rightReal)
+        //        {
+        //            if (IsWatched(norm))
+        //                Trace($"GLUED_FIRE norm='{norm}' left='{left}' right='{right}' leftAbbrev={leftAbbrev} rightReal={rightReal}");
 
-                var left = norm.Substring(0, idx);
-                var right = norm.Substring(idx + stop.Length);
+        //            Trace($"GLUED_SUPPRESS norm='{norm}' split='{left}+{right}'");
+        //            return true;
+        //        }
+        //    }
 
-                bool leftReal = dict.Contains(left) || tech.Contains(left) || white.Contains(left);
-                bool rightReal = dict.Contains(right) || tech.Contains(right) || white.Contains(right);
+        //    return false;
+        //}
+        //private static bool LooksLikeStopwordGlue(string norm)
+        //{
+        //    var dict = VOCABULARY["english"];
+        //    var tech = VOCABULARY["technical"];
 
-                if (leftReal && rightReal)
-                {
-                    Trace($"STOPWORD_COMPOUND norm='{norm}' split='{left}+{stop}+{right}'");
-                    return true;
-                }
-            }
+        //    const int MIN_LEFT = 2;
 
-            return false;
-        }
+        //    for (int i = MIN_LEFT; i < norm.Length; i++)
+        //    {
+        //        var left = norm.Substring(0, i);
+        //        var right = norm.Substring(i);
+
+        //        bool leftReal = dict.Contains(left) || tech.Contains(left);
+        //        bool rightReal = dict.Contains(right) || tech.Contains(right);
+
+        //        bool leftStop = STOPWORD_GLUE.Contains(left);
+        //        bool rightStop = STOPWORD_GLUE.Contains(right);
+
+        //        // REAL + STOPWORD
+        //        if (leftReal && rightStop)
+        //        {
+        //            Trace($"STOPWORD_GLUE norm='{norm}' split='{left}+{right}'");
+        //            TraceCSV("AUTHORITY", "suppress", norm, "unrecognized_word", "stopword_glue");
+        //            return true;
+        //        }
+
+        //        // STOPWORD + REAL   ⭐ THIS IS WHAT YOUR DATA NEEDS
+        //        if (leftStop && rightReal)
+        //        {
+        //            Trace($"STOPWORD_GLUE norm='{norm}' split='{left}+{right}'");
+        //            TraceCSV("AUTHORITY", "suppress", norm, "unrecognized_word", "stopword_glue");
+        //            return true;
+        //        }
+
+        //    }
+
+        //    return false;
+        //}
+
+        //private static bool LooksLikeStopwordCompound(string norm)
+        //{
+        //    var dict = VOCABULARY["english"];
+        //    var tech = VOCABULARY["technical"];
+        //    var white = VOCABULARY["whitelist"];
+
+        //    // ⭐ Handle REALWORD + STOPWORD (suffix)
+        //    foreach (var stop in STOPWORD_GLUE)
+        //    {
+        //        if (norm.EndsWith(stop) && norm.Length > stop.Length + 2)
+        //        {
+        //            var left = norm.Substring(0, norm.Length - stop.Length);
+
+        //            bool leftReal =
+        //                VOCABULARY["english"].Contains(left) ||
+        //                VOCABULARY["technical"].Contains(left) ||
+        //                VOCABULARY["whitelist"].Contains(left);
+
+        //            if (leftReal)
+        //            {
+        //                Trace($"STOPWORD_SUFFIX norm='{norm}' split='{left}+{stop}'");
+        //                return true;
+        //            }
+        //        }
+        //    }
+
+        //    foreach (var stop in STOPWORD_GLUE)
+        //    {
+        //        int idx = norm.IndexOf(stop, StringComparison.Ordinal);
+        //        if (idx < 2) continue;
+
+        //        int rightLen = norm.Length - (idx + stop.Length);
+        //        if (rightLen < 2) continue;
+
+        //        var left = norm.Substring(0, idx);
+        //        var right = norm.Substring(idx + stop.Length);
+
+        //        bool leftReal = dict.Contains(left) || tech.Contains(left) || white.Contains(left);
+        //        bool rightReal = dict.Contains(right) || tech.Contains(right) || white.Contains(right);
+
+        //        if (leftReal && rightReal)
+        //        {
+        //            Trace($"STOPWORD_COMPOUND norm='{norm}' split='{left}+{stop}+{right}'");
+        //            return true;
+        //        }
+        //    }
+
+        //    return false;
+        //}
         private static bool LooksLikeNissanStructuralToken(string norm)
         {
             if (norm.Length < 6) return false;
@@ -1349,8 +1749,16 @@ namespace PDF_Spellcheck
             bool IsUnit(string s) =>
                 STRUCTURAL_UNITS.Contains(s) || NISSAN_STRUCTURAL_PARTS.Contains(s);
 
-            bool IsVocab(string s) =>
-                dict.Contains(s) || tech.Contains(s) || white.Contains(s) || abbrev.Contains(s); // ✅ ADD abbrev
+            bool IsVocab(string s)
+            {
+                if (tech.Contains(s) || white.Contains(s) || abbrev.Contains(s))
+                    return true;
+
+                if (dict.Contains(s) && !IsBlockedCompoundFragment(s))
+                    return true;
+
+                return false;
+            }
 
             var memo = new Dictionary<int, bool>();
 
@@ -1383,10 +1791,6 @@ namespace PDF_Spellcheck
             string? authorityHint = null)
 
         {
-            bool IsEditDistance =
-                 reason == "edit_distance_typo" ||
-                 reason == "probable_typo";
-
             Trace($"AUTH_DEBUG semanticClass='{semanticClass}' token='{norm}'");
             // Absolute vocabulary authority
             if (reason == "dictionary_word") return null;
@@ -1403,6 +1807,8 @@ namespace PDF_Spellcheck
                 Trace($"AUTHORITY_BYPASS tier0_identifier='{norm}'");
                 return null; // suppress
             }
+
+
 
             // ============================================================
             // 🧊 v12.5.1 PRECEDENCE GUARANTEE
@@ -1421,16 +1827,127 @@ namespace PDF_Spellcheck
             // Only suppress semantic-structural noise for UNRECOGNIZED words.
             // Do NOT suppress edit-distance typos (real misspellings can be mis-labeled).
             // --------------------------------------------------
-            bool Has(string tag) => !string.IsNullOrEmpty(semanticClass) && semanticClass.Contains(tag);
+
+            bool IsEditDistance =
+                reason == "edit_distance_typo" ||
+                reason == "probable_typo";
+
+            // ============================================================
+            // 🧊 EDIT-DISTANCE PRECEDENCE (HARD GUARANTEE)
+            // Authority MUST NOT suppress real misspellings,
+            // even if they look structural or compound.
+            // ============================================================
+            if (IsEditDistance)
+            {
+                return reason;
+            }
+
+            string[] schemaPrefixes = { "name", "wire", "line", "unit", "harness", "signal", "joint" };
+
+            foreach (var prefix in schemaPrefixes)
+            {
+                if (norm.StartsWith(prefix) &&
+                    norm.Length > prefix.Length &&
+                    norm.Length <= prefix.Length + 6)
+                {
+                    AUTH_SCHEMA_GLUE++;
+                    return null;
+                }
+            }
 
             // --------------------------------------------------
-            // Structural suppressions
+            // REAL WORD COMPOUND SUPPRESSION
             // --------------------------------------------------
+
+            if (IsCompoundOfRealWords(norm))
+            {
+                AUTH_SAFE_COMPOUND++;
+                return null;
+            }
+
+            if (Regex.IsMatch(norm, @"^harness\d+[a-z]$"))
+            {
+                AUTH_STRUCTURAL_SUPPRESS++;
+                return null;
+            }
+
+            // --------------------------------------------------
+            // ✅ SAFE COMPOUND CHAIN (Authority owns this)
+            // --------------------------------------------------
+            if (LooksLikeSafeCompoundChain(norm))
+            {
+                AUTH_SAFE_COMPOUND++;
+                Trace($"AUTHORITY_SUPPRESS safe_compound_chain='{norm}'");
+                TraceCSV("AUTHORITY", "suppress", norm, "safe_compound_chain");
+                return null;
+            }
+
+            if (semanticClass == "OCR_Garbage")
+            {
+                Trace($"AUTHORITY_SUPPRESS OCR_Garbage='{norm}'");
+                TraceCSV("AUTHORITY", "suppress", norm, "OCR_Garbage");
+                return null;
+            }
+
+            // --------------------------------------------------
+            // 🧩 SAFE DOMAIN COMPOUND (dictionary + dictionary)
+            // --------------------------------------------------
+            if (semanticClass == "domain_compound_valid")
+            {
+                AUTH_SAFE_COMPOUND++;
+                Trace($"AUTHORITY_SUPPRESS safe_domain_compound='{norm}'");
+                TraceCSV("AUTHORITY", "suppress", norm, "safe_domain_compound");
+                return null; // suppress
+            }
+
+            bool Has(string tag) => !string.IsNullOrEmpty(semanticClass) && semanticClass.Contains(tag);
+
+            bool IsSchemaSuffixLeftUnknown(string n)
+            {
+                string[] schemaSuffixes = { "terminal", "connector", "joint", "bus" };
+
+                foreach (var suf in schemaSuffixes)
+                {
+                    if (!n.EndsWith(suf, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (n.Length <= suf.Length + 2) continue;
+
+                    var left = n.Substring(0, n.Length - suf.Length);
+
+                    bool leftIsVocab =
+                        OPTION_CODES.Contains(left) ||
+                        VOCABULARY["english"].Contains(left) ||
+                        VOCABULARY["technical"].Contains(left) ||
+                        VOCABULARY["whitelist"].Contains(left) ||
+                        VOCABULARY["abbrev"].Contains(left);
+
+                    // left is NOT vocab → this is exactly "sensterminal" / "supllyterminal"
+                    return !leftIsVocab;
+                }
+
+                return false;
+            }
+
+            bool schemaSuffixLeftUnknown = IsSchemaSuffixLeftUnknown(norm);
+            Trace($"SCHEMA_SUFFIX_CHECK token='{norm}' leftUnknown={schemaSuffixLeftUnknown}");
+            // --------------------------------------------------
+            // Preserve potential typos like "sensterminal"
+            // Do not treat as schema glue; allow normal spellcheck
+            // --------------------------------------------------
+            if (schemaSuffixLeftUnknown)
+            {
+                Trace($"AUTH_ALLOW schema_suffix_left_unknown='{norm}'");
+                return reason;
+            }
+            
             bool isHardStructural =
-      Has("connector_namespace") ||
-      Has("connector_layout_glue") ||
-      Has("numeric_suffix_identifier") ||
-      (!string.IsNullOrEmpty(semanticClass) && semanticClass.StartsWith("connector_schema_"));
+                Has("connector_namespace") ||
+                Has("connector_layout_glue") ||
+                Has("numeric_suffix_identifier") ||
+                (
+            !schemaSuffixLeftUnknown &&   // ✅ KEY: don’t hard-kill schema-suffix-left-unknown
+            !string.IsNullOrEmpty(semanticClass) &&
+            semanticClass.StartsWith("connector_schema_", StringComparison.Ordinal)
+        );
 
             if (isHardStructural)
             {
@@ -1438,13 +1955,19 @@ namespace PDF_Spellcheck
                 return null;
             }
 
-            if (!IsEditDistance && (
+            // --------------------------------------------------
+            // 🧩 Unified Compound Suppression (KISS v12.6)
+            // --------------------------------------------------
+            if (reason != "unrecognized_word" &&
+                semanticClass == "compound_glue")
+            {
+                AUTH_SAFE_COMPOUND++;
+                return null;
+            }
+
+            if (!IsEditDistance && !schemaSuffixLeftUnknown && (
                 Has("stopword_prefix_chain") ||
                 Has("stopword_suffix_chain") ||
-                Has("side_structural_chain") ||
-                Has("multi_domain_compound") ||
-                Has("stopword_glue") ||
-                Has("stopword_compound") ||
                 Has("layout_matrix_glue") ||
                 Has("structural_layout_chain") ||
                 Has("nissan_structural_chain")
@@ -1492,178 +2015,19 @@ namespace PDF_Spellcheck
             if (reason == "unrecognized_word")
             {
                 {
-                    // 🔥 Guard: don't suppress typo+schema-word compounds (supllyterminal)
-                    // If it ends with a schema word but the left side isn't vocab, surface it.
-                    string[] schemaSuffixes = { "terminal", "connector", "joint", "bus" };
-                    foreach (var suf in schemaSuffixes)
-                    {
-                        if (norm.EndsWith(suf) && norm.Length > suf.Length + 2)
-                        {
-                            var left = norm.Substring(0, norm.Length - suf.Length);
-
-                            bool leftIsVocab =
-                                VOCABULARY["english"].Contains(left) ||
-                                VOCABULARY["technical"].Contains(left) ||
-                                VOCABULARY["abbrev"].Contains(left) ||
-                                VOCABULARY["whitelist"].Contains(left);
-
-                            if (!leftIsVocab)
-                            {
-                                // Don't apply connector_schema_* suppression paths for this token
-                                // (Let it survive as typo candidate)
-                                break; // just break out; DO NOT return null
-                            }
-                        }
-                    }
                     // --------------------------------------------------------
                     // Connector schema glue
                     // --------------------------------------------------------
-                    string[] schemaPrefixes = { "name", "wire", "line", "unit", "harness", "signal", "joint" };
 
-                    foreach (var prefix in schemaPrefixes)
-                    {
-                        if (norm.StartsWith(prefix) && norm.Length > prefix.Length)
-                        {
-                            AUTH_SCHEMA_GLUE++;
-                            return null;
-                        }
-                    }
 
                     var dictEn = VOCABULARY["english"];
                     var dictTech = VOCABULARY["technical"];
                     var dictAbbrev = VOCABULARY["abbrev"];
                     var white = VOCABULARY["whitelist"];
+                    var codes = VOCABULARY["option_codes"];
 
-                    // Glued abbrev
-                    if (LooksLikeGluedDictionaryWord(norm))
-                    {
-                        AUTH_GLUED_ABBREV++;
-                        return null;
-                    }
 
-                    // Safe compound authority
-                    if (LooksLikeSafeCompoundAuthority(norm, dictEn, dictTech, dictAbbrev, out _))
-                    {
-                        AUTH_SAFE_COMPOUND++;
-                        return null;
-                    }
-
-                    // Multi-domain compound
-                    if (IsMultiDomainCompound(norm))
-                    {
-                        AUTH_SAFE_COMPOUND++;
-                        return null;
-                    }
-
-                    // Safe chain
-                    if (LooksLikeSafeCompoundChain(norm))
-                    {
-                        AUTH_SAFE_COMPOUND++;
-                        return null;
-                    }
-
-                    // 2-part split
-                    const int MIN_PART = 2;
-
-                    for (int i = MIN_PART; i <= norm.Length - MIN_PART; i++)
-                    {
-                        var left = norm.Substring(0, i);
-                        var right = norm.Substring(i);
-
-                        bool leftExact =
-                               dictEn.Contains(left)
-                            || dictTech.Contains(left)
-                            || white.Contains(left)
-                            || dictAbbrev.Contains(left);
-
-                        bool rightExact =
-                               dictEn.Contains(right)
-                            || dictTech.Contains(right)
-                            || white.Contains(right)
-                            || dictAbbrev.Contains(right);
-
-                        if (leftExact && rightExact)
-                        {
-                            AUTH_SAFE_COMPOUND++;
-                            return null;
-                        }
-                    }
-
-                    // ------------------------------------------------------------
-                    // 🏷 OPTION CODE BOUNDARY (Authority Only — Last Pass)
-                    // ------------------------------------------------------------
-
-                    for (int i = MIN_PART; i <= norm.Length - MIN_PART; i++)
-                    {
-                        var left = norm.Substring(0, i);
-                        var right = norm.Substring(i);
-
-                        bool leftIsOption = OPTION_CODES.Contains(left);
-                        bool rightIsOption = OPTION_CODES.Contains(right);
-
-                        bool leftIsVocab =
-                               dictEn.Contains(left)
-                            || dictTech.Contains(left)
-                            || white.Contains(left)
-                            || dictAbbrev.Contains(left);
-
-                        bool rightIsVocab =
-                               dictEn.Contains(right)
-                            || dictTech.Contains(right)
-                            || white.Contains(right)
-                            || dictAbbrev.Contains(right);
-
-                        if (leftIsOption && rightIsVocab)
-                        {
-                            AUTH_SAFE_COMPOUND++;
-                            return null;
-                        }
-
-                        if (rightIsOption && leftIsVocab)
-                        {
-                            AUTH_SAFE_COMPOUND++;
-                            return null;
-                        }
-                    }
-
-                    // Stopword glue
-                    if (LooksLikeStopwordGlue(norm) || LooksLikeStopwordCompound(norm))
-                    {
-                        AUTH_STOPWORD_GLUE++;
-                        return null;
-                    }
                 }
-
-                // ------------------------------------------------------------
-                // 🔒 Edit-distance typos are NEVER suppressed by compound logic
-                // ------------------------------------------------------------
-                if (IsEditDistance)
-                {
-                    return reason;
-                }
-                // ============================================================
-                // 2️⃣ GLOBAL PRESENTATION CLEANUP (applies to all reasons)
-                // ============================================================
-
-                // repeat pattern noise
-                if (Regex.IsMatch(norm, @"([a-z]{2,})\1+") ||
-                Regex.IsMatch(norm, @"^([a-z]{2})\1{1,}$"))
-                {
-                    return null;
-                }
-
-                // Only suppress ghost unrecognized tokens if not visually confirmed
-                if (reason == "unrecognized_word" &&
-                    !IsEditDistance &&
-                    !VISUAL_HITS.ContainsKey(norm))
-                {
-                    return null;
-                }
-                // ============================================================
-                // 3️⃣ DEFAULT — token survives
-                // ============================================================
-
-                return reason;
             }
             return reason;
         }
@@ -1672,6 +2036,104 @@ namespace PDF_Spellcheck
         #endregion AUTHORITY STAGE
 
         #region SEMANTIC CLASSIFICATION
+
+        static bool LooksLikeConnectorDirectionSignal(string norm)
+        {
+            if (norm.Length < 4 || norm.Length > 7)
+                return false;
+
+            // directional prefixes used in WD
+            if (norm.StartsWith("rh") || norm.StartsWith("lh"))
+            {
+                var signal = norm.Substring(2);
+
+                // short signal codes like cpu, hd, gnd
+                if (signal.Length >= 2 && signal.Length <= 4)
+                    return true;
+            }
+
+            // pure signal tokens like sgnd
+            if (norm.Length == 4 && norm.EndsWith("gnd"))
+                return true;
+
+            return false;
+        }
+
+        static bool LooksLikeDirectionalLayoutCompound(string norm)
+        {
+            string[] layoutWords =
+            {
+        "front","rear","outer","inner",
+        "upper","lower","left","right",
+        "seat","line","map","can","usb"
+    };
+
+            foreach (var w in layoutWords)
+            {
+                if (norm.StartsWith(w))
+                {
+                    var rest = norm.Substring(w.Length);
+
+                    if (rest.Length >= 3)
+                    {
+                        Trace($"SEM_LAYOUT_COMPOUND {norm}");
+                        return true;
+                    }
+                }
+
+                if (norm.EndsWith(w))
+                {
+                    var start = norm.Substring(0, norm.Length - w.Length);
+
+                    if (start.Length >= 3)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool LooksLikeOcrGarbage(string word)
+        {
+            if (word.Length < 4)
+                return false;
+
+            // repeated bigram (ecec, swsw)
+            if (word.Length == 4 && word.Substring(0, 2) == word.Substring(2, 2))
+                return true;
+
+            // repeated pattern like nxnxnx
+            if (Regex.IsMatch(word, @"^(.{2,3})\1{2,}$"))
+                return true;
+
+            int repeats = 0;
+            for (int i = 1; i < word.Length; i++)
+            {
+                if (word[i] == word[i - 1])
+                    repeats++;
+            }
+
+            if (repeats >= 3)
+                return true;
+
+            int vowels = word.Count(c => "aeiou".Contains(c));
+            if (vowels == 0)
+                return true;
+
+            return false;
+        }
+
+        static bool LooksLikeConnectorMatrixEcho(string norm)
+        {
+            if (norm.Length % 2 != 0)
+                return false;
+
+            int half = norm.Length / 2;
+
+            var left = norm.Substring(0, half);
+            var right = norm.Substring(half);
+
+            return left == right;
+        }
 
         private static bool LooksLikeLayoutMatrixToken(string norm)
         {
@@ -1719,6 +2181,7 @@ namespace PDF_Spellcheck
             return false;
         }
 
+   
         private static readonly HashSet<string> CONNECTOR_MANUFACTURERS =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
@@ -1883,22 +2346,43 @@ namespace PDF_Spellcheck
             }
 
             // ------------------------------------------------------------
-            // THEN multi-domain
+            // 🔹 SAFE 2-PART DOMAIN COMPOUND
             // ------------------------------------------------------------
-            if (IsMultiDomainCompound(norm))
+            const int MIN_PART = 2;
+
+            for (int i = MIN_PART; i <= norm.Length - MIN_PART; i++)
             {
-                return "multi_domain_compound";
+                var left = norm.Substring(0, i);
+                var right = norm.Substring(i);
+
+                if (MASTER_VOCAB_CACHE.Contains(left) &&
+                    MASTER_VOCAB_CACHE.Contains(right))
+                {
+                    Trace($"COMPOUND_MATCH norm='{norm}' left='{left}' right='{right}'");
+                    Trace($"VOCAB_HAS relay={MASTER_VOCAB_CACHE.Contains("relay")}");
+                    Trace($"VOCAB_HAS starter={MASTER_VOCAB_CACHE.Contains("starter")}");
+                    Trace($"VOCAB_HAS system={MASTER_VOCAB_CACHE.Contains("system")}");
+                    Trace($"VOCAB_HAS battery={MASTER_VOCAB_CACHE.Contains("battery")}");
+                    Trace($"VOCAB_HAS fuse={MASTER_VOCAB_CACHE.Contains("fuse")}");
+                    return "compound_glue";
+                }
             }
+    
+            // ------------------------------------------------------------
+            // Directional layout compounds
+            // ------------------------------------------------------------
+            if (LooksLikeDirectionalLayoutCompound(norm))
+                return "layout_matrix_glue";
 
-            if (LooksLikeStopwordGlue(norm))
-                return "stopword_glue";
+            // ------------------------------------------------------------
+            // Connector direction signal codes
+            // ------------------------------------------------------------
+            if (LooksLikeConnectorDirectionSignal(norm))
+                return "layout_matrix_glue";
 
-            if (LooksLikeStopwordCompound(norm))
-                return "stopword_compound";
-
-            if (LooksLikeGluedDictionaryWord(norm))
-                return "glued_abbrev";
-
+            // ------------------------------------------------------------
+            // Layout matrix tokens
+            // ------------------------------------------------------------
             if (LooksLikeLayoutMatrixToken(norm) ||
                 LooksLikeDenseLayoutToken(norm))
                 return "layout_matrix_glue";
@@ -1913,24 +2397,20 @@ namespace PDF_Spellcheck
                 return "connector_namespace";
             }
 
-            // ✅ Only classify as schema-terminal when it looks like connector table glue,
-            // not just any English compound ending in "terminal".
+            // ------------------------------------------------------------
+            // CONNECTOR SCHEMA SUFFIXES
+            // ------------------------------------------------------------
             if (norm.EndsWith("terminal"))
             {
                 var left = norm.Substring(0, norm.Length - "terminal".Length);
 
-                // known schema glue prefixes (same family as authority schemaPrefixes)
                 string[] schemaPrefixes = { "name", "wire", "line", "unit", "harness", "signal", "joint", "terminal" };
 
-                // 1) explicit schema prefix: nameTerminal, wireTerminal, etc.
                 if (schemaPrefixes.Any(p => left.StartsWith(p)))
                     return "connector_schema_terminal";
 
-                // 2) looks like a tiny column-merge artifact: e.g. "lgterminal", "pterminal", "1terminal"
                 if (left.Length <= 3)
                     return "connector_schema_terminal";
-
-                // otherwise: NOT schema glue; treat as normal token (let edit-distance do its job)
             }
 
             if (norm.EndsWith("connector"))
@@ -1944,6 +2424,19 @@ namespace PDF_Spellcheck
 
             if (CONNECTOR_MANUFACTURERS.Any(m => norm.Contains(m)))
                 return "connector_manufacturer";
+
+
+            // ------------------------------------------------------------
+            // 🔁 CONNECTOR MATRIX ECHO
+            // ------------------------------------------------------------
+            if (LooksLikeConnectorMatrixEcho(norm))
+                return "OCR_Garbage";
+
+            // ------------------------------------------------------------
+            // OCR garbage patterns
+            // ------------------------------------------------------------
+            if (LooksLikeOcrGarbage(norm))
+                return "OCR_Garbage";
 
             // ------------------------------------------------------------
             // ⭐ CONNECTOR SCHEMA CHAIN (WD table merges)
@@ -1979,7 +2472,7 @@ namespace PDF_Spellcheck
                 .Replace("–", "-")
                 .Replace("—", "-");
 
-        private static bool RejectToken(string tok, HashSet<string> dictionary)
+        private static bool RejectToken(string tok)
         {
             var t = tok.ToLowerInvariant();
             if (string.IsNullOrEmpty(t)) return true;
@@ -1991,11 +2484,30 @@ namespace PDF_Spellcheck
             return false;
         }
 
-        private static string? FindEditDistanceOneMatch(string token, HashSet<string> dictionary)
+        private static string? FindEditDistanceOneMatch(string token, HashSet<string> vocab)
         {
-            foreach (var w in dictionary)
+            if (string.IsNullOrEmpty(token))
+                return null;
+
+            // ------------------------------------------------------------
+            // Short token guard — prevents edit-distance noise
+            // ------------------------------------------------------------
+            if (token.Length < 5)
+                return null;
+
+            foreach (var w in vocab)
             {
-                if (EditDistanceOne(token, w)) return w;
+                if (string.IsNullOrEmpty(w))
+                    continue;
+
+                if (Math.Abs(token.Length - w.Length) > 1)
+                    continue;
+
+                if (w[0] != token[0])
+                    continue;
+
+                if (EditDistanceOne(token, w))
+                    return w;
             }
 
             return null;
@@ -2031,6 +2543,45 @@ namespace PDF_Spellcheck
             return false;
         }
 
+        //private static bool EditDistanceWithinThree(string a, string b)
+        //{
+        //    int lenA = a.Length;
+        //    int lenB = b.Length;
+        //
+        //    if (Math.Abs(lenA - lenB) > 3)
+        //        return false;
+
+        //    int mismatches = 0;
+        //    int i = 0, j = 0;
+
+        //    while (i < lenA && j < lenB)
+        //    {
+        //        if (a[i] == b[j])
+        //        {
+        //            i++;
+        //            j++;
+        //            continue;
+        //        }
+
+        //       mismatches++;
+        //        if (mismatches > 3)
+        //            return false;
+        //   
+        //        if (lenA > lenB)
+        //            i++;
+        //        else if (lenB > lenA)
+        //            j++;
+        //        else
+        //        {
+        //            i++;
+        //            j++;
+        //        }
+        //    }
+
+        //  mismatches += (lenA - i) + (lenB - j);
+
+        //           return mismatches <= 3;
+        //     }
         #endregion CLASSIFICATION STAGE
 
         #region TOKEN CLASSIFIER (Tier-0 + Future Classifiers)
@@ -2056,7 +2607,179 @@ namespace PDF_Spellcheck
 
         #endregion TOKEN CLASSIFIER (Tier-0 + Future Classifiers)
 
+        // ============================================================
+        // 🧩 POST-AUTHORITY GLUE FILTER (v12.6)
+        // ------------------------------------------------------------
+        // Second-pass refinement.
+        // Detects abbrev/option codes (and tiny glue words) glued to
+        // valid dictionary words, plus ordinal glue (port2nd).
+        //
+        // DOES NOT touch semantic/authority layers.
+        // ONLY removes false positives from result.Miss output.
+        // ============================================================
+        public static void PostProcessGluedAbbrevArtifacts(SpellcheckResult result)
+        {
+            var dictEn = VOCABULARY["english"];
+            var dictTech = VOCABULARY["technical"];
+            var dictWhite = VOCABULARY["whitelist"];
+            var dictAbbrev = VOCABULARY["abbrev"];
+
+            var glueWords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "on", "out", "in"
+    };
+
+            var toRemove = new List<string>();
+
+            foreach (var token in result.Miss.Keys.ToList())
+            {
+                var norm = NormalizeToken(token);
+                if (string.IsNullOrWhiteSpace(norm))
+                    continue;
+
+                // ------------------------------------------------------------
+                // ORDINAL GLUE
+                // ------------------------------------------------------------
+                if (Regex.IsMatch(norm, @"^[a-z]+(1st|2nd|3rd|[4-9]th)$", RegexOptions.IgnoreCase))
+                {
+                    toRemove.Add(token);
+                    continue;
+                }
+
+                // ------------------------------------------------------------
+                // SCHEMA SUFFIX GLUE
+                // ------------------------------------------------------------
+                string[] schemaSuffixes = { "terminal", "connector", "joint", "bus" };
+
+                bool removedBySchema = false;
+
+                foreach (var suf in schemaSuffixes)
+                {
+                    if (!norm.EndsWith(suf, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (norm.Length <= suf.Length + 2)
+                        continue;
+
+                    var leftPart = norm.Substring(0, norm.Length - suf.Length);
+
+                    bool leftKnown =
+                        dictEn.Contains(leftPart) ||
+                        dictTech.Contains(leftPart) ||
+                        dictWhite.Contains(leftPart) ||
+                        dictAbbrev.Contains(leftPart) ||
+                        OPTION_CODES.Contains(leftPart);
+
+                    if (leftKnown || leftPart.Length <= 4)
+                    {
+                        toRemove.Add(token);
+                        removedBySchema = true;
+                        break;
+                    }
+                }
+
+                if (removedBySchema)
+                    continue;
+
+                // ------------------------------------------------------------
+                // PROVABLE GLUE SPLIT
+                // ------------------------------------------------------------
+                const int MIN_PART = 2;
+
+                for (int i = MIN_PART; i <= norm.Length - MIN_PART; i++)
+                {
+                    var leftPart = norm.Substring(0, i);
+                    var rightPart = norm.Substring(i);
+
+                    bool leftAbbrevLike =
+                        dictAbbrev.Contains(leftPart) ||
+                        OPTION_CODES.Contains(leftPart) ||
+                        glueWords.Contains(leftPart);
+
+                    bool rightAbbrevLike =
+                        dictAbbrev.Contains(rightPart) ||
+                        OPTION_CODES.Contains(rightPart) ||
+                        glueWords.Contains(rightPart);
+
+                    bool leftReal =
+                        dictEn.Contains(leftPart) ||
+                        dictTech.Contains(leftPart) ||
+                        dictWhite.Contains(leftPart);
+
+                    bool rightReal =
+                        dictEn.Contains(rightPart) ||
+                        dictTech.Contains(rightPart) ||
+                        dictWhite.Contains(rightPart);
+
+                    if ((leftAbbrevLike && rightReal) ||
+                        (leftReal && rightAbbrevLike))
+                    {
+                        toRemove.Add(token);
+                        break;
+                    }
+                }
+            }
+
+            // ------------------------------------------------------------
+            // FINAL REMOVAL PASS (OUTSIDE ALL LOOPS)
+            // ------------------------------------------------------------
+            foreach (var removeToken in toRemove)
+            {
+                result.Miss.Remove(removeToken);
+                result.Pages.Remove(removeToken);
+                result.SurvivorReasons.Remove(removeToken);
+                result.CorrectionHints.Remove(removeToken);
+                result.ZeroMatchPages.Remove(removeToken);
+                result.ZeroMatchRegion.Remove(removeToken);
+            }
+        }
+
         #region REPORTING OUTPUT
+
+        private static bool IsGluedWordNoise(string norm)
+        {
+            if (norm.Length < 6)
+                return false;
+
+            var dict = VOCABULARY["english"];
+            var tech = VOCABULARY["technical"];
+            var abbrev = VOCABULARY["abbrev"];
+
+            const int MIN_PART = 2;
+
+            for (int i = MIN_PART; i <= norm.Length - MIN_PART; i++)
+            {
+                var left = norm.Substring(0, i);
+                var right = norm.Substring(i);
+
+                bool leftWord =
+                       dict.Contains(left)
+                    || tech.Contains(left)
+                    || abbrev.Contains(left);
+
+                bool rightWord =
+                       dict.Contains(right)
+                    || tech.Contains(right)
+                    || abbrev.Contains(right);
+
+                if (leftWord && rightWord)
+                {
+                    return true;
+                }
+
+                if (STOPWORD_GLUE.Contains(left) && rightWord)
+                {
+                    return true;
+                }
+
+                if (leftWord && STOPWORD_GLUE.Contains(right))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
 
         public static void WriteZeroMatchAudit(
             string path,
@@ -2086,6 +2809,7 @@ namespace PDF_Spellcheck
 
             File.WriteAllLines(path, lines);
         }
+
         public class ReportRow
         {
             public string Word { get; set; } = "";
@@ -2095,6 +2819,7 @@ namespace PDF_Spellcheck
             public string Authority { get; set; } = "";
             public string Semantic { get; set; } = "";
             public string FinalReason { get; set; } = "";
+            public bool HasVisual { get; set; } = false;
         }
         public static void WriteTxtReport(
             string outTxtPath,
@@ -2146,23 +2871,57 @@ namespace PDF_Spellcheck
                             Pages = pages,
                             Authority = authorityReason,
                             Semantic = semantic ?? "unknown_semantic",
-                            FinalReason = finalReason
+                            FinalReason = finalReason,
+                            HasVisual = VISUAL_HITS.ContainsKey(norm) && VISUAL_HITS[norm].Count > 0,
                         };
                     })
                     .Where(r => r != null)
                     .Select(r => r!)
                     .ToList();
 
+            // ------------------------------------------------------------
+            // 🧩 UNGLUE REAL-WORD COMPOUNDS (post-authority refinement)
+            // ------------------------------------------------------------
+            rows.RemoveAll(r =>
+                r.Authority == "unrecognized_word" &&
+                LooksLikeOcrGarbage(r.Norm)
+            );
+
+            rows.RemoveAll(r =>
+                (r.Authority == "unrecognized_word" ||
+                r.Authority == "edit_distance_typo" ||
+                r.Authority == "probable_typo") &&
+                CanUnglueRealWords(r.Norm)
+            );
+
+            rows.RemoveAll(r =>
+            {
+                bool shouldRemove =
+                    (r.Authority == "unrecognized_word" ||
+                     r.Authority == "edit_distance_typo" ||
+                     r.Authority == "probable_typo") &&
+                    CanSegmentWithOptionCodes(r.Norm);
+
+                if (shouldRemove)
+                    Trace($"SEGMENT_REMOVE token='{r.Norm}' authority='{r.Authority}'");
+
+                return shouldRemove;
+            });
+
+            rows.RemoveAll(r =>
+             IsPrefixNoise(r.Norm)
+            );
+
             var reviewRows = rows
-                 .Where(r => IsReviewerFacing(r))
-                 .Select(r => new ReviewerRow
-                 {
-                     Word = r.Word,
-                     Pages = r.Pages,
-                     Region = r.Semantic.StartsWith("connector") ? "connector" : "body"
-                 })
-                 .OrderBy(r => r.Word)
-                 .ToList();
+                .Where(r => IsReviewerFacing(r))
+                .Select(r => new ReviewerRow
+                {
+                    Word = r.Word,
+                    Pages = r.Pages,
+                    Region = r.Semantic.StartsWith("connector") ? "connector" : "body"
+                })
+                .OrderBy(r => r.Word)
+                .ToList();
 
             try
             {
@@ -2193,15 +2952,11 @@ namespace PDF_Spellcheck
 
             foreach (var r in filtered)
             {
-                lines.Add($"{r.Word}\t{r.Count}\tpages:{r.Pages}\t{r.FinalReason}");
+                var visualTag = r.HasVisual ? "" : "\tNO_VISUAL_HIT";
+                lines.Add($"{r.Word}\t{r.Count}\tpages:{r.Pages}\t{r.FinalReason}{visualTag}");
             }
 
             File.WriteAllLines(outTxtPath, lines);
-        }
-
-        private static bool IsReviewerFacing(ReviewerRow r)
-        {
-            throw new NotImplementedException();
         }
 
         private static bool IsReviewerFacing(ReportRow r)
@@ -2210,16 +2965,145 @@ namespace PDF_Spellcheck
             if (r.Semantic.StartsWith("connector")) return false;
             if (r.Semantic.Contains("stopword")) return false;
             if (r.Semantic.Contains("structural_layout_chain")) return false;
-            if (r.Semantic.Contains("layout_matrix_glue")) return false;
+            if (r.Semantic.Contains("layout_matrix_glue") &&
+                r.FinalReason != "edit_distance_typo" &&
+                r.FinalReason != "probable_typo")
+            {
+                return false;
+            }
             if (r.Semantic.Contains("numeric_suffix_identifier")) return false;
 
             // 2) abbrev-ish cleanup
-            if (r.Word.Length <= 4 && r.Word.All(c => char.IsLetter(c))) return false;
+            //if (r.Word.Length <= 4 && r.Word.All(c => char.IsLetter(c))) return false;
 
             // 3) optional: exclude multi_domain_compound in reviewer mode
             // if (r.Semantic.Contains("multi_domain_compound")) return false;
 
             return true;
+        }
+        private static bool CanUnglueRealWords(string norm)
+        {
+            if (norm.Length < 6) return false;
+
+            var dict = VOCABULARY["english"];
+            var tech = VOCABULARY["technical"];
+            var white = VOCABULARY["whitelist"];
+
+            bool IsRealWord(string s)
+            {
+                if (IsBlockedCompoundFragment(s))
+                    return false;
+
+                // allow normal words
+                if (s.Length >= 4 && (dict.Contains(s) || tech.Contains(s) || white.Contains(s)))
+                    return true;
+
+                // allow short technical tokens
+                if (s.Length >= 3 && tech.Contains(s))
+                    return true;
+
+                // allow structural units (front/rear/up/down/etc)
+                if (STRUCTURAL_UNITS.Contains(s))
+                    return true;
+
+                return false;
+            }
+
+            var memo = new Dictionary<int, bool>();
+
+            bool SplitFrom(int idx, int parts)
+            {
+                if (idx == norm.Length) return parts >= 2;
+                if (memo.TryGetValue(idx, out var cached)) return cached;
+
+                for (int len = 3; idx + len <= norm.Length; len++)
+                {
+                    var seg = norm.Substring(idx, len);
+
+                    if (IsRealWord(seg))
+                    {
+                        if (SplitFrom(idx + len, parts + 1))
+                            return memo[idx] = true;
+                    }
+                }
+
+                return memo[idx] = false;
+            }
+
+            return SplitFrom(0, 0);
+        }
+
+        private static bool CanSegmentWithOptionCodes(string norm)
+        {
+            string[] schemaSuffixes = { "terminal", "connector", "joint", "bus" };
+
+            foreach (var suf in schemaSuffixes)
+            {
+                if (norm.EndsWith(suf, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            if (norm.Length < 4) return false;
+            
+            // avoid breaking real words like "sens"
+            if (norm.All(char.IsLetter) && norm.Length <= 4)
+                return false;
+
+            var dict = VOCABULARY["english"];
+            var tech = VOCABULARY["technical"];
+            var white = VOCABULARY["whitelist"];
+            var abbrev = VOCABULARY["abbrev"];
+            var options = OPTION_CODES;
+
+            bool IsRealWord(string s) =>
+                s.Length >= 4 &&
+                !IsBlockedCompoundFragment(s) &&
+                (dict.Contains(s) || tech.Contains(s) || white.Contains(s));
+
+            bool IsOptionLike(string s) =>
+                s.Length >= 2 &&
+                (abbrev.Contains(s) || options.Contains(s));
+
+            var memo = new Dictionary<(int idx, bool hasReal, bool hasOption), bool>();
+
+            bool SplitFrom(int idx, bool hasReal, bool hasOption, int segments)
+            {
+                if (idx == norm.Length)
+                {
+                    // allow option-code chains like RHHD, SWSW, ECEC
+                    if (hasOption && !hasReal && segments >= 2)
+                        return true;
+
+                    // allow mixed real+option compounds
+                    if (hasReal && hasOption)
+                        return true;
+
+                    return false;
+                }
+
+                var key = (idx, hasReal, hasOption);
+                if (memo.TryGetValue(key, out var cached))
+                    return cached;
+
+                for (int len = 2; len <= 2 && idx + len <= norm.Length; len++)
+                {
+                    var seg = norm.Substring(idx, len);
+
+                    if (IsRealWord(seg))
+                    {
+                        if (SplitFrom(idx + len, true, hasOption, segments + 1))
+                            return memo[key] = true;
+                    }
+                    else if (IsOptionLike(seg))
+                    {
+                        if (SplitFrom(idx + len, hasReal, true, segments + 1))
+                            return memo[key] = true;
+                    }
+                }
+
+                return memo[key] = false;
+            }
+
+            return SplitFrom(0, false, false, 0);
         }
 
         public static void WriteDebugTokenView(string path, SpellcheckResult result)
@@ -2255,8 +3139,11 @@ namespace PDF_Spellcheck
                     lines.Add($"{raw}\t{norm}\t{decision}");
                 }
             }
-
         }
+
+
+
+
         #endregion REPORTING OUTPUT
     }
 }

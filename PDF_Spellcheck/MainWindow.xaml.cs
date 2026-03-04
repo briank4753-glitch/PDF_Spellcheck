@@ -69,9 +69,13 @@ namespace PDF_Spellcheck
 
         private void BrowseInput_Click(object sender, RoutedEventArgs e)
         {
-            var file = DialogService.PickFile("PDF files (*.pdf)|*.pdf|Text files (*.txt)|*.txt|All files (*.*)|*.*");
+            var file = DialogService.PickFile("PDF files (*.pdf)|*.pdf");
+
             if (!string.IsNullOrEmpty(file))
-                InputPathText.Text = file;
+            {
+                _originalNetworkPdfPath = file;     // ⭐ lock original
+                InputPathText.Text = file;          // show user selection
+            }
         }
 
 
@@ -88,6 +92,8 @@ namespace PDF_Spellcheck
         //  • BODY ONLY — no connector parsing yet
         //  • No semantic logic here (semantic freeze respected)
         // ============================================================
+        
+        private string _originalNetworkPdfPath = "";
 
         private List<(int page, string text)> ReadPdfAsPages(string pdfPath)
         {
@@ -261,7 +267,9 @@ namespace PDF_Spellcheck
             }
         }
 
+
         private async void RunSpellcheck_Click(object sender, RoutedEventArgs e)
+
         {
             // ============================================================
             // 🔧 TOOL ROOT LOCK — Python SCRIPT_DIR behavior
@@ -276,7 +284,7 @@ namespace PDF_Spellcheck
             // 🚗 VEHICLE STRUCTURE BUILDER (NEW)
             // ============================================================
 
-            string networkPdf = InputPathText.Text?.Trim() ?? "";
+            string networkPdf = _originalNetworkPdfPath;
 
             if (!File.Exists(networkPdf))
             {
@@ -308,10 +316,10 @@ namespace PDF_Spellcheck
                 PrepareVehicleStructure(networkPdf);
 
             // Update UI input path to LOCAL COPY
-            InputPathText.Text = localPdf;
             AppendLog($"🚗 Vehicle detected: {vehicle}");
             AppendLog($"📄 Local input: {localPdf}");
             AppendLog($"📁 Output folder: {outputDir}");
+            AppendLog($"📄 Local execution copy: {localPdf}");
 
             var ctx = new RunContext
             {
@@ -381,29 +389,19 @@ namespace PDF_Spellcheck
                 var optionCodes = LoadOptionCodes(
                     @"P:\Wiring Diagram Info\Author Package\Option tag list\Option Tag List.xls");
 
-                if (!SpellcheckPdfV124.VOCABULARY.ContainsKey("abbrev"))
-                {
-                    SpellcheckPdfV124.VOCABULARY["abbrev"] =
-                        new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                }
-
-                SpellcheckPdfV124.OPTION_CODES.Clear();
-
-                foreach (var code in optionCodes)
-                    SpellcheckPdfV124.OPTION_CODES.Add(code);
-
-                log($"📘 Option codes loaded: {optionCodes.Count}");
+                SpellcheckPdfV124.MarkCoreDictionariesLoaded();
+                SpellcheckPdfV124.LoadOptionCodesFromList(optionCodes);
 
                 SpellcheckPdfV124.RebuildMasterVocab();
 
-                var dictEn = SpellcheckPdfV124.VOCABULARY.ContainsKey("english") ? SpellcheckPdfV124.VOCABULARY["english"] : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var dictTech = SpellcheckPdfV124.VOCABULARY.ContainsKey("technical") ? SpellcheckPdfV124.VOCABULARY["technical"] : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var myTerms = _currentMyTerms;
-                var dictAbbrev = SpellcheckPdfV124.VOCABULARY.ContainsKey("abbrev") ? SpellcheckPdfV124.VOCABULARY["abbrev"] : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                // Logging only (no structural dependency)
+                log($"📘 English words loaded: {SpellcheckPdfV124.VOCABULARY["english"].Count}");
+                log($"📘 Technical words loaded: {SpellcheckPdfV124.VOCABULARY["technical"].Count}");
+                log($"📘 Abbrev words loaded: {SpellcheckPdfV124.VOCABULARY["abbrev"].Count}");
+                log($"📘 Option codes loaded: {optionCodes.Count}");
 
-                log($"📘 English words loaded: {dictEn.Count}");
-                log($"📘 Technical words loaded: {dictTech.Count}");
-                log($"📘 Abbrev words loaded: {dictAbbrev.Count}");
+                //DictionaryAudit.AuditEnglishDictionary(
+                //IOPath.Combine(dictDir, "dict_en.txt"));
 
                 // ============================================================
                 // 📄 PDF BODY EXTRACTION (v12.4 Body Stage)
@@ -423,17 +421,11 @@ namespace PDF_Spellcheck
 
                 log($"Running spellcheck on {pageTexts.Count} page(s)...");
 
-                var masterDict = new HashSet<string>(dictEn, StringComparer.OrdinalIgnoreCase);
-                masterDict.UnionWith(dictTech);
-                masterDict.UnionWith(dictAbbrev);
-                masterDict.UnionWith(SpellcheckPdfV124.VOCABULARY["whitelist"]);
-
                 SpellcheckPdfV124.DEBUG_TRACE = (ctx.RunMode == "Debug");
 
                 var result = SpellcheckPdfV124.SpellcheckTokensWithPages(
                     pageTexts,
-                    masterDict,
-                    myTerms,
+                    _currentMyTerms,
                     ctx.MinLen,
                     msg => log(msg));
 
@@ -444,6 +436,9 @@ namespace PDF_Spellcheck
                 // 🔒 CONTRACT: Promotion MUST occur before WriteTxtReport()
                 // Otherwise learned manufacturers won't affect this run's authority layer.
                 // ============================================================
+
+                SpellcheckPdfV124.PostProcessGluedAbbrevArtifacts(result);
+
 
                 var pathToDictTechTxt = IOPath.Combine(dictDir, "dict_tech.txt");
 
