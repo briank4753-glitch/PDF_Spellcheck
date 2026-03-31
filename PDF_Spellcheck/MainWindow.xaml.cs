@@ -1,8 +1,9 @@
 ﻿using ExcelDataReader;
 using Microsoft.Win32;
-using Microsoft.WindowsAPICodePack.Dialogs;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+
 // <-- Added to resolve System.Windows.Forms namespace
 
 using System.IO;
@@ -32,16 +33,66 @@ namespace PDF_Spellcheck
     /// <summary>
     /// Interaction logic for MainWindow.xaml
     /// </summary>
-
+    
+    
+    
     public partial class MainWindow : Window
     {
         public MainWindow()
         {
+            KillExistingSpellcheckProcesses(); // ✅ HERE
             InitializeComponent();
         }
 
-        private static (string vehicle, string inputPdf, string outputDir)
-    PrepareVehicleStructure(string networkPdfPath)
+
+private static void KillExistingSpellcheckProcesses()
+    {
+        try
+        {
+            var current = Process.GetCurrentProcess();
+
+            var processes = Process.GetProcesses()
+                .Where(p =>
+                {
+                    try
+                    {
+                        // Match by process name (safe)
+                        bool sameName = p.ProcessName == current.ProcessName;
+
+                        // Match by window title (VERY reliable for WPF)
+                        bool hasWindow = !string.IsNullOrWhiteSpace(p.MainWindowTitle) &&
+                                         p.MainWindowTitle.Contains("Spellcheck Reviewer Tool");
+
+                        return (sameName || hasWindow) && p.Id != current.Id;
+                    }
+                    catch
+                    {
+                        return false;
+                    }
+                });
+
+            foreach (var proc in processes)
+            {
+                try
+                {
+                    proc.Kill();
+                    proc.WaitForExit(2000);
+
+                    Debug.WriteLine($"🛑 Killed PID {proc.Id}");
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"⚠ Failed to kill PID {proc.Id}: {ex.Message}");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"⚠ Cleanup failed: {ex.Message}");
+        }
+    }
+    private static (string vehicle, string inputPdf, string outputDir)
+            PrepareVehicleStructure(string networkPdfPath)
         {
             // Extract vehicle folder from:
             // ...\VEHICLE\_composition\esm\schematics.pdf
@@ -51,8 +102,7 @@ namespace PDF_Spellcheck
             var vehicleDir = Directory.GetParent(compDir)!.Name;
 
             // Local workspace root
-            var userRoot = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            var toolRoot = IOPath.Combine(userRoot, "PDF_Spellcheck");
+            var toolRoot = AppContext.BaseDirectory;
 
             var inputDir = IOPath.Combine(toolRoot, "input", vehicleDir);
             var outputDir = IOPath.Combine(toolRoot, "output", vehicleDir);
@@ -69,19 +119,18 @@ namespace PDF_Spellcheck
 
         private void BrowseInput_Click(object sender, RoutedEventArgs e)
         {
-            var file = DialogService.PickFile("PDF files (*.pdf)|*.pdf");
-
-            if (!string.IsNullOrEmpty(file))
+            var dialog = new Microsoft.Win32.OpenFileDialog
             {
-                _originalNetworkPdfPath = file;     // ⭐ lock original
-                InputPathText.Text = file;          // show user selection
+                Title = "Select PDF",
+                Filter = "PDF Files (*.pdf)|*.pdf",
+                Multiselect = false
+            };
+
+            if (dialog.ShowDialog() == true)
+            {
+                InputPathText.Text = dialog.FileName;
+                _originalNetworkPdfPath = dialog.FileName;
             }
-        }
-
-
-        private void BrowseOutput_Click(object sender, RoutedEventArgs e)
-        {
-            var folder = DialogService.PickFolder();
         }
 
         // ============================================================
@@ -92,8 +141,13 @@ namespace PDF_Spellcheck
         //  • BODY ONLY — no connector parsing yet
         //  • No semantic logic here (semantic freeze respected)
         // ============================================================
-        
+
         private string _originalNetworkPdfPath = "";
+
+        static bool ShouldTrace(string norm, HashSet<string> watch)
+        {
+            return watch.Contains(norm);
+        }
 
         private List<(int page, string text)> ReadPdfAsPages(string pdfPath)
         {
@@ -112,9 +166,25 @@ namespace PDF_Spellcheck
 
                 foreach (var page in document.GetPages())
                 {
-                    // ============================================================
-                    // 📊 BODY Progress Indicator (Observer Only — Freeze Safe)
-                    // ============================================================
+                    var text = page.Text;
+
+                    //// 🔎 TEMP DIAGNOSTIC — connector view extraction test
+                    //if (pageNo == 21)
+                    //{
+                    //    AppendLog("🔎 PAGE 21 TEXT DUMP START");
+                    //    AppendLog(text);
+                    //    AppendLog("🔎 PAGE 21 TEXT DUMP END");
+
+                    //    if (text != null && text.ToLower().Contains("transceiver"))
+                    //    {
+                    //        AppendLog("⭐ PAGE TEXT CONTAINS 'transceiver'");
+                    //    }
+                    //    else
+                    //    {
+                    //        AppendLog("⚠ PAGE TEXT DOES NOT CONTAIN 'transceiver'");
+                    //    }
+                    //}
+
                     pagesProcessed++;
 
                     if (pageNo % 10 == 0 || pageNo == 1 || pageNo == totalPages)
@@ -134,30 +204,44 @@ namespace PDF_Spellcheck
                         );
                     }
 
-                    var text = page.Text;
-
-                    // ============================================================
-                    // 👁 VISUAL HIT DETECTION — PdfPig Extraction Observer
-                    // Freeze-safe: no semantic impact
-                    // ============================================================
-
-                    if (!string.IsNullOrWhiteSpace(text))
+                    foreach (var word in page.GetWords())
                     {
-                        var matches = Regex.Matches(text, @"[A-Za-z0-9]+");
+                        var raw = word.Text;
 
-                        foreach (Match m in matches)
-                        {
-                            var raw = m.Value;
-                            var norm = SpellcheckPdfV124.NormalizeToken(raw);
+                        //// 🔍 DEBUG: prove whether fragments exist in raw PDF text
+                        //if (raw.EndsWith("tery") ||
+                        //    raw.EndsWith("nition") ||
+                        //    raw.EndsWith("elay") ||
+                        //    raw.EndsWith("ensor") ||
+                        //    raw.EndsWith("gine"))
+                        //{
+                        //    AppendLog($"RAW_PDF_TOKEN page={pageNo} raw='{raw}'");
+                        //}
 
-                            if (string.IsNullOrEmpty(norm))
-                                continue;
+                        //if (raw.ToLower().Contains("doid"))
+                        //{
+                        //    AppendLog($"⭐ WORD DETECTED raw='{raw}' page={pageNo}");
+                        //}
 
-                            if (!SpellcheckPdfV124.VISUAL_HITS.ContainsKey(norm))
-                                SpellcheckPdfV124.VISUAL_HITS[norm] = new HashSet<int>();
+                        // 🔧 Skip punctuation and single characters
 
-                            SpellcheckPdfV124.VISUAL_HITS[norm].Add(pageNo);
-                        }
+                        if (raw.Length < 2 || !raw.Any(char.IsLetter))
+                            continue;
+
+                        var norm = SpellcheckPdfV124.NormalizeToken(raw);
+
+                        //if (raw == "Battery" || raw == "Ignition" || raw == "Relay" || raw == "Engine")
+                        //{
+                        //    AppendLog($"NORMALIZE_TEST raw='{raw}' norm='{norm}' page={pageNo}");
+                        //}
+
+                        if (string.IsNullOrEmpty(norm))
+                            continue;
+
+                        if (!SpellcheckPdfV124.VISUAL_HITS.ContainsKey(norm))
+                            SpellcheckPdfV124.VISUAL_HITS[norm] = new HashSet<int>();
+
+                        SpellcheckPdfV124.VISUAL_HITS[norm].Add(pageNo);
                     }
 
                     if (!string.IsNullOrWhiteSpace(text))
@@ -171,6 +255,37 @@ namespace PDF_Spellcheck
 
             AppendLog($"PDF pages loaded: {pages.Count}");
             return pages;
+        }
+
+        private int DetectConnectorStartPage(List<(int page, string text)> pages)
+        {
+            var rx = new Regex(@"connector\s*views", RegexOptions.IgnoreCase);
+
+            foreach (var p in pages)
+            {
+                if (string.IsNullOrWhiteSpace(p.text))
+                    continue;
+
+                // Normalize whitespace
+                var norm = Regex.Replace(p.text, @"\s+", " ").Trim().ToLowerInvariant();
+
+                // Look for the title phrase
+                if (!rx.IsMatch(norm))
+                    continue;
+
+                // Divider pages contain very little other text
+                if (norm.Length > 120)
+                {
+                    AppendLog($"CONNECTOR_VIEWS_TITLE rejected page={p.page} reason=too_much_text");
+                    continue;
+                }
+
+                AppendLog($"CONNECTOR_VIEWS_TITLE detected page={p.page}");
+                return p.page;
+            }
+
+            AppendLog("CONNECTOR_VIEWS_TITLE not found");
+            return int.MaxValue;
         }
 
         public static HashSet<string> LoadOptionCodes(string path)
@@ -265,12 +380,17 @@ namespace PDF_Spellcheck
                     AppendLog($"Failed to load whitelist: {ex.Message}");
                 }
             }
+            SpellcheckPdfV124.VISUAL_HITS.Clear();
+            SpellcheckPdfV124.TRACE_CSV.Clear();
         }
 
-
+        public int ConnectorStartPage { get; set; }
         private async void RunSpellcheck_Click(object sender, RoutedEventArgs e)
 
         {
+            
+            KillExistingSpellcheckProcesses();
+
             // ============================================================
             // 🔧 TOOL ROOT LOCK — Python SCRIPT_DIR behavior
             // ============================================================
@@ -284,7 +404,8 @@ namespace PDF_Spellcheck
             // 🚗 VEHICLE STRUCTURE BUILDER (NEW)
             // ============================================================
 
-            string networkPdf = _originalNetworkPdfPath;
+            //string networkPdf = _originalNetworkPdfPath;
+            string networkPdf = InputPathText.Text.Trim();
 
             if (!File.Exists(networkPdf))
             {
@@ -296,29 +417,35 @@ namespace PDF_Spellcheck
             // 🧠 Capture UI State ONCE (UI thread)
             // ============================================================
 
-            string input = InputPathText.Text?.Trim() ?? "";
             int.TryParse(MinLengthText.Text, out int minLen);
             int.TryParse(MinCountText.Text, out int minCount);
-            string runMode = GetRunMode();
+
+            RunMode runMode = RunMode.Reviewer;
+
+            if (RunModeComboBox.SelectedItem is ComboBoxItem item)
+            {
+                runMode = item.Content.ToString() switch
+                {
+                    "Developer" => RunMode.Developer,
+                    "Debug" => RunMode.Debug,
+                    _ => RunMode.Reviewer
+                };
+            }
+
+            // 🔒 safe defaults
+            if (minLen <= 0) minLen = 4;
+            if (minCount <= 0) minCount = (runMode == RunMode.Debug) ? 1 : 2;
 
             // ============================================================
             // 🧠 Mode-Based Threshold Policy (Freeze-safe)
             // ============================================================
-
-            if (minLen <= 0) minLen = 4;
-
-            if (runMode == "Debug")
-                minCount = 1;
-            else if (minCount <= 0)
-                minCount = 2;
 
             var (vehicle, localPdf, outputDir) =
                 PrepareVehicleStructure(networkPdf);
 
             // Update UI input path to LOCAL COPY
             AppendLog($"🚗 Vehicle detected: {vehicle}");
-            AppendLog($"📄 Local input: {localPdf}");
-            AppendLog($"📁 Output folder: {outputDir}");
+            AppendLog($"📄 Network source: {networkPdf}");
             AppendLog($"📄 Local execution copy: {localPdf}");
 
             var ctx = new RunContext
@@ -328,7 +455,8 @@ namespace PDF_Spellcheck
                 OutputDir = outputDir,
                 RunMode = runMode,
                 MinLen = minLen,
-                MinCount = minCount
+                MinCount = minCount,
+                ConnectorStartPage = 0   // ⭐ temporary default
             };
 
             OutputPathResolver.Initialize(ctx.OutputDir);   // ⭐ ADD THIS
@@ -347,11 +475,15 @@ namespace PDF_Spellcheck
 
             log("⚠ DEV BRANCH ACTIVE — experimental logic enabled");
             log("🔥 RunSpellcheck() entered");
+
+            SpellcheckPdfV124.VISUAL_HITS.Clear();
+
             log("🧠 Mode: BODY TEXT ONLY (no table segmentation)");
             log($"🎯 Run Mode: {ctx.RunMode}");
 
             // 🧪 Threshold observer (NO semantic impact)
             log($"🧪 Threshold Policy → runMode={ctx.RunMode} minCount={ctx.MinCount} minLen={ctx.MinLen}");
+
 
             try
             {
@@ -417,17 +549,33 @@ namespace PDF_Spellcheck
 
                 var pageTexts = ReadPdfAsPages(ctx.InputPdf);
 
+                ctx.ConnectorStartPage = DetectConnectorStartPage(pageTexts);
+
+                if (ctx.ConnectorStartPage == int.MaxValue)
+                    log("🔌 Connector views divider page NOT detected (all pages treated as body)");
+                else
+                    log($"🔌 Connector views start page detected: {ctx.ConnectorStartPage}");
+
+                log($"🔌 Connector divider page: {ctx.ConnectorStartPage}");
+
                 log($"PDF loaded: {pageTexts.Count} pages");
 
                 log($"Running spellcheck on {pageTexts.Count} page(s)...");
 
-                SpellcheckPdfV124.DEBUG_TRACE = (ctx.RunMode == "Debug");
+                SpellcheckPdfV124.DEBUG_TRACE =
+                    (ctx.RunMode == RunMode.Debug || ctx.RunMode == RunMode.Developer);
 
-                var result = SpellcheckPdfV124.SpellcheckTokensWithPages(
+                var result = SpellcheckPdfV124.SpellcheckTokensWithPages_Modular(
                     pageTexts,
                     _currentMyTerms,
                     ctx.MinLen,
-                    msg => log(msg));
+                    ctx.ConnectorStartPage,
+                    ctx.RunMode,
+                    msg => log(msg)   // 🔥 THIS is your progress hook
+                );
+
+                AppendLog($"📁 Output folder: {ctx.OutputDir}");
+
 
                 // ============================================================
                 // 🧠 v12.5 AUTO-MANUFACTURER PROMOTION
@@ -459,47 +607,54 @@ namespace PDF_Spellcheck
 
                 // Output paths (resolver-authoritative)
                 var outTxt = OutputPathResolver.Resolve(
-                    ctx.RunMode == "Debug"
+                    ctx.RunMode == RunMode.Debug
                         ? "spellcheck_output_DEBUG.txt"
                         : "spellcheck_output.txt");
 
                 var evidencePdf = OutputPathResolver.Resolve(
-                    ctx.RunMode == "Debug"
+                    ctx.RunMode == RunMode.Debug
                         ? "spellcheck_output_DEBUG_evidence.pdf"
                         : "spellcheck_output_evidence.pdf");
 
-                // Main outputs
+                //// Main outputs
                 SpellcheckPdfV124.WriteTxtReport(
                     outTxt,
                     IOPath.GetFileName(ctx.InputPdf),
                     ctx.InputPdf,
                     evidencePdf,
                     result,
-                    ctx.MinCount);
+                    ctx.MinCount,
+                    ctx.ConnectorStartPage);
+
+                if (result.ConnectorGarbage.Count > 0)
+                {
+                    string connectorGarbagePath =
+                        OutputPathResolver.Resolve("connector_garbage.txt");
+
+                    File.WriteAllLines(
+                        connectorGarbagePath,
+                        result.ConnectorGarbage.OrderBy(x => x)
+                    );
+
+                    AppendLog($"🔌 Connector garbage written: {connectorGarbagePath}");
+                }
 
                 log($"TXT written: {outTxt}");
                 log($"Evidence PDF written: {evidencePdf}");
 
-                if (ctx.RunMode == "Debug")
+                if (ctx.RunMode == RunMode.Debug || ctx.RunMode == RunMode.Developer)
                 {
                     var debugTxt = OutputPathResolver.Resolve("spellcheck_debug.txt");
-                    var debugEvidencePdf = OutputPathResolver.Resolve("spellcheck_debug_evidence.pdf");
+                    var authorityTxt = OutputPathResolver.Resolve("authority_suppressed.txt");
+                    var traceWatch = new HashSet<string>(
+                        result.Miss.Keys,
+                        StringComparer.OrdinalIgnoreCase);
 
-                    SpellcheckPdfV124.WriteTxtReport(
-                        debugTxt,
-                        IOPath.GetFileName(ctx.InputPdf),
-                        ctx.InputPdf,
-                        debugEvidencePdf,
-                        result,
-                        1);
+                    SpellcheckPdfV124.WriteDebugTokenView(debugTxt, result);
+                    SpellcheckPdfV124.WriteAuthoritySuppressedView(authorityTxt, result);
 
-                    log($"Debug TXT written: {debugTxt}");
-                    log($"Debug Evidence PDF written: {debugEvidencePdf}");
-
-                    var internalLog = OutputPathResolver.Resolve("internal_trace.txt");
-                    SpellcheckPdfV124.WriteInternalTrace(internalLog);
-                    log($"Internal trace written: {internalLog}");
-                    log($"📁 FINAL OUTPUT DIR: {ctx.OutputDir}");
+                    log($"Debug token file written: {debugTxt}");
+                    log($"Authority suppression file written: {authorityTxt}");
                 }
 
 
@@ -507,7 +662,7 @@ namespace PDF_Spellcheck
                 // 🧪 Optional Developer / Debug Outputs
                 // ============================================================
 
-                if (ctx.RunMode == "Debug" && result.ManufacturerCandidates.Count > 0)
+                if (ctx.RunMode == RunMode.Debug && result.ManufacturerCandidates.Count > 0)
                 {
                     var learnPath = OutputPathResolver.Resolve("learned_manufacturers.txt");
 
@@ -521,7 +676,7 @@ namespace PDF_Spellcheck
                     log($"🔌 Learned manufacturer candidates: {learnPath}");
                 }
 
-                if (ctx.RunMode == "Developer" || ctx.RunMode == "Debug")
+                if (ctx.RunMode == RunMode.Developer || ctx.RunMode == RunMode.Debug)
                 {
                     var debugCsv = OutputPathResolver.Resolve("debug_tokens.csv");
                     //SpellcheckPdfV124.WriteDebugCsv(debugCsv, result);
@@ -550,7 +705,7 @@ namespace PDF_Spellcheck
                 StageEnd();
 
 
-                if (ctx.RunMode == "Debug" || ctx.RunMode == "Developer")
+                if (ctx.RunMode == RunMode.Debug || ctx.RunMode == RunMode.Developer)
                 {
                     File.WriteAllLines(
                         OutputPathResolver.Resolve("trace_debug.csv"),
@@ -578,7 +733,17 @@ namespace PDF_Spellcheck
                 // ============================================================
                 Stage("IDLE");
                 StageSuccess("Engine stabilized — ready for next run");
-                StageEnd(); ;
+                StageEnd();
+
+                // ✅ OPEN OUTPUT FOLDER (UI thread safe)
+                Dispatcher.Invoke(() =>
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = ctx.OutputDir,
+                        UseShellExecute = true
+                    });
+                });
 
             }
             catch (Exception ex)
@@ -593,17 +758,6 @@ namespace PDF_Spellcheck
                 SpellcheckPdfV124.LoadWordList(path, bucket);
                 AppendLog($"Auto-loaded {bucket}: {path}");
             }
-        }
-        // ============================================================
-        // 🧠 Capture Run Mode (UI → Pipeline)
-        // Safe: reads UI once, no semantic impact
-        // ============================================================
-        private string GetRunMode()
-        {
-            if (RunModeComboBox?.SelectedItem is ComboBoxItem item)
-                return item.Content?.ToString() ?? "Reviewer";
-
-            return "Reviewer";
         }
 
         // ============================================================

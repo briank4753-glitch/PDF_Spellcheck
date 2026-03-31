@@ -1,5 +1,5 @@
 ﻿using Microsoft.Win32;
-using Microsoft.WindowsAPICodePack.Dialogs;
+using System.Windows.Forms;
 
 namespace PDF_Spellcheck
 {
@@ -22,13 +22,16 @@ namespace PDF_Spellcheck
 
         public static string? PickFolder()
         {
-            var dlg = new CommonOpenFileDialog
+            using var dialog = new System.Windows.Forms.FolderBrowserDialog
             {
-                IsFolderPicker = true
+                Description = "Select a folder",
+                UseDescriptionForTitle = true
             };
 
-            return dlg.ShowDialog() == CommonFileDialogResult.Ok
-                ? dlg.FileName
+            var result = dialog.ShowDialog();
+
+            return result == System.Windows.Forms.DialogResult.OK
+                ? dialog.SelectedPath
                 : null;
         }
     }

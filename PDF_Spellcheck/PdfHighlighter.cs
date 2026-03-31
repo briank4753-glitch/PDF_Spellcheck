@@ -1,20 +1,34 @@
-﻿using iText.Kernel.Geom;
+﻿using iText.IO.Font.Constants;
+using iText.Kernel.Colors;
+using iText.Kernel.Font;
+using iText.Kernel.Geom;
 using iText.Kernel.Pdf;
 using iText.Kernel.Pdf.Annot;
+using iText.Kernel.Pdf.Canvas;
 using iText.Kernel.Pdf.Canvas.Parser;
 using iText.Kernel.Pdf.Canvas.Parser.Data;
 using iText.Kernel.Pdf.Canvas.Parser.Listener;
+using iText.Kernel.Pdf.Xobject;
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-
+using System.Text.RegularExpressions;
 using Rectangle = iText.Kernel.Geom.Rectangle;
 
 namespace PDF_Spellcheck
 {
-    public static class PdfHighlighter
+
+   public static class PdfHighlighter
     {
+
+        private static string Normalize(string s)
+        {
+            if (string.IsNullOrEmpty(s))
+                return "";
+
+            return Regex.Replace(s.ToLowerInvariant(), "[^a-z0-9]", "");
+        }
         public static void WriteHighlightedPdf(
             string inputPdfPath,
             string outputPdfPath,
@@ -36,9 +50,13 @@ namespace PDF_Spellcheck
                 using var pdfDoc = new PdfDocument(reader, writer);
 
                 int maxPages = pdfDoc.GetNumberOfPages();
-
+                
                 foreach (var row in reviewRows)
                 {
+                    Console.WriteLine($"Highlight search: {row.Word}");
+
+                    var word = row.Word;
+                    
                     if (string.IsNullOrWhiteSpace(row.Word) || string.IsNullOrWhiteSpace(row.Pages))
                         continue;
 
@@ -54,7 +72,16 @@ namespace PDF_Spellcheck
 
                         // If your FindLiteralChunkRects is still MVP, keep it.
                         // Important: do NOT swallow exceptions at the document level.
-                        var rects = FindLiteralChunkRects(page, row.Word);
+
+                        Console.WriteLine($"Highlight search: {row.Word}");
+                        var rects = FindLiteralChunkRects(page, row.Word.ToLowerInvariant());
+
+                        Console.WriteLine($"RECT_MATCH word='{row.Word}' page={pageNum} hits={rects.Count}");
+
+                        if (rects.Count == 0)
+                        {
+                            Console.WriteLine($"NO_VISUAL_MATCH word='{row.Word}' page={pageNum}");
+                        }
 
                         foreach (var rect in rects)
                         {
@@ -86,36 +113,82 @@ namespace PDF_Spellcheck
                             // -----------------------------------------
                             try
                             {
-                                float lblHeight = 10f;
-                                float lblOffset = 2f;
+                                // Autosize the label rectangle to the text.
+                                float fontSize = 8f;
+                                float lblOffset = 4f;
+
+                                string labelText = row.Word.ToLowerInvariant();
+                                var pdfFont = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+                                float textWidth = pdfFont.GetWidth(labelText, fontSize);
+                                float paddingX = 4f; // left/right padding
+                                float lblWidth = textWidth + paddingX * 2f;
+                                float lblHeight = fontSize + 4f; // small vertical padding
 
                                 var lblRect = new Rectangle(
                                     rect.GetLeft(),
                                     rect.GetTop() + lblOffset,
-                                    rect.GetWidth(),
+                                    lblWidth,
                                     lblHeight
                                 );
 
-                                var lblAnnotation = new PdfFreeTextAnnotation(lblRect, new PdfString(row.Word));
+                                var lblAnnotation = new PdfFreeTextAnnotation(
+                                    lblRect,
+                                    new PdfString(labelText)
+                                );
 
                                 // Font + size
                                 lblAnnotation.SetDefaultAppearance(
                                     new PdfString("/Helv 8 Tf 0 0 0 rg")
                                 );
 
-                                // 🔳 Add background color (light yellow)
-                                if (row.Region.Equals("connector", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    lblAnnotation.SetColor(new float[] { 1f, 0.85f, 0.85f }); // light red
-                                }
-                                else
-                                {
-                                    lblAnnotation.SetColor(new float[] { 1f, 1f, 0.6f }); // light yellow
-                                }
+                                // Use a light yellow background for labels (always)
+                                var bgColor = new float[] { 1f, 1f, 0.6f };
 
-                                // Remove border
-                                lblAnnotation.SetBorder(new PdfArray(new float[] { 0, 0, 0 }));
+                                // 1‑point border (last value)
+                                lblAnnotation.SetBorder(new PdfArray(new float[] { 0, 0, 1 }));
 
+                                // Create an explicit appearance stream that fills with the desired
+                                // light yellow background and strokes a 1pt red border, then draws the text.
+                                var appearance = new PdfFormXObject(new Rectangle(0, 0, lblWidth, lblHeight));
+                                var canvas = new PdfCanvas(appearance, pdfDoc);
+
+                                // Fill background (light yellow)
+                                canvas.SaveState();
+                                canvas.SetFillColor(new DeviceRgb(bgColor[0], bgColor[1], bgColor[2]));
+                                canvas.Rectangle(0, 0, lblWidth, lblHeight);
+                                canvas.Fill();
+
+                                // Stroke border (red, 1pt)
+                                canvas.SetLineWidth(1);
+                                canvas.SetStrokeColor(new DeviceRgb(1f, 0f, 0f));
+                                canvas.Rectangle(0.5f, 0.5f, lblWidth - 1f, lblHeight - 1f);
+                                canvas.Stroke();
+
+                                // Draw text centered horizontally and vertically using font metrics
+                                canvas.BeginText();
+                                canvas.SetFontAndSize(pdfFont, fontSize);
+                                canvas.SetFillColor(ColorConstants.BLACK);
+
+                                // horizontal center
+                                float textX = (lblWidth - textWidth) / 2f;
+
+                                // vertical center using ascent/descent to compute text height
+                                float ascent = pdfFont.GetAscent(labelText, fontSize);
+                                float descent = pdfFont.GetDescent(labelText, fontSize);
+                                float textHeight = ascent - descent;
+                                float textY = (lblHeight - textHeight) / 2f - descent;
+
+                                canvas.MoveText(textX, textY);
+                                canvas.ShowText(labelText);
+                                canvas.EndText();
+
+                                canvas.RestoreState();
+                                canvas.Release();
+
+                                // Attach the form XObject as the normal appearance (/AP /N)
+                                var ap = new PdfDictionary();
+                                ap.Put(PdfName.N, appearance.GetPdfObject());
+                                lblAnnotation.GetPdfObject().Put(PdfName.AP, ap);
                                 page.AddAnnotation(lblAnnotation);
                             }
                             catch
@@ -166,6 +239,12 @@ namespace PDF_Spellcheck
         }
 
         // --- keep your existing implementations below ---
+        private static bool IsWordChar(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            char c = s[0];
+            return char.IsLetterOrDigit(c) || c == '_';
+        }
 
         private static List<Rectangle> FindLiteralChunkRects(PdfPage page, string needle)
         {
@@ -182,28 +261,35 @@ namespace PDF_Spellcheck
 
             var glyphs = listener.Glyphs;
 
-            for (int i = 0; i < glyphs.Count; i++)
+            int i = 0;
+
+            while (i < glyphs.Count)
             {
-                int matchLength = 0;
-                var matchedRects = new List<Rectangle>();
+                var rectsForWord = new List<Rectangle>();
+                var wordBuilder = new System.Text.StringBuilder();
 
-                while (i + matchLength < glyphs.Count &&
-                       matchLength < target.Length &&
-                       glyphs[i + matchLength].Text.ToUpperInvariant() == target[matchLength].ToString())
+                // build a word from consecutive glyphs
+                while (i < glyphs.Count &&
+                       (char.IsLetterOrDigit(glyphs[i].Text[0]) || glyphs[i].Text[0] == '-'))
                 {
-                    matchedRects.Add(glyphs[i + matchLength].Rect);
-                    matchLength++;
+                    wordBuilder.Append(glyphs[i].Text);
+                    rectsForWord.Add(glyphs[i].Rect);
+                    i++;
                 }
 
-                if (matchLength == target.Length)
+                var word = wordBuilder.ToString().ToUpperInvariant();
+
+                if (rectsForWord.Count > 0 && word.Contains(target))
                 {
-                    rects.Add(MergeRectangles(matchedRects));
-                    i += matchLength - 1;
+                    rects.Add(MergeRectangles(rectsForWord));
                 }
+
+                i++;
             }
 
             return rects;
         }
+
         private static Rectangle MergeRectangles(List<Rectangle> rects)
         {
             float left = rects.Min(r => r.GetLeft());
@@ -228,7 +314,7 @@ namespace PDF_Spellcheck
                 foreach (var chr in info.GetCharacterRenderInfos())
                 {
                     string text = chr.GetText();
-                    if (string.IsNullOrWhiteSpace(text))
+                    if (string.IsNullOrEmpty(text))
                         continue;
 
                     var ascent = chr.GetAscentLine().GetBoundingRectangle();

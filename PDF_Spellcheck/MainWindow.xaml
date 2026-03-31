@@ -5,8 +5,12 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:local="clr-namespace:PDF_Spellcheck"
         mc:Ignorable="d"
-        Title="MainWindow" Height="450" Width="800">
+        Title="Spellcheck Reviewer Tool" Height="450" Width="800">
     <Grid Margin="8">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="9*"/>
+            <ColumnDefinition Width="7*"/>
+        </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -14,11 +18,11 @@
         </Grid.RowDefinitions>
 
 
-        <StackPanel Orientation="Vertical" Grid.Row="0" Margin="0,0,0,8">
+        <StackPanel Orientation="Vertical" Grid.Row="0" Margin="0,0,0,64" Grid.ColumnSpan="2">
             <WrapPanel Margin="0,0,0,4">
                 <TextBlock Width="100" VerticalAlignment="Center">Input:</TextBlock>
-                <TextBox x:Name="InputPathText" Width="450" />
-                <Button x:Name="BrowseInputButton" Content="Browse..." Margin="6,0,0,0" Click="BrowseInput_Click" />
+                <TextBox x:Name="InputPathText" Width="542" />
+                <Button x:Name="BrowseInputButton" Content="Browse..." Click="BrowseInput_Click" />
             </WrapPanel>
 
 
@@ -26,41 +30,39 @@
 
             <WrapPanel Margin="0,0,0,4">
                 <TextBlock Width="100" VerticalAlignment="Center">Min Length:</TextBlock>
-                <TextBox x:Name="MinLengthText" Width="40" Text="4" />
+                <TextBox x:Name="MinLengthText" Width="40" Text="1" IsEnabled="True"/>
 
                 <TextBlock Width="80" Margin="12,0,0,0" VerticalAlignment="Center">Min Count:</TextBlock>
-                <TextBox x:Name="MinCountText" Width="40" Text="2" />
+                <TextBox x:Name="MinCountText" Width="40" Text="1" IsEnabled="True"/>
 
                 <TextBlock Margin="12,0,0,0" VerticalAlignment="Center">Mode:</TextBlock>
-                <ComboBox x:Name="RunModeComboBox" Width="120">
+
+                <ComboBox x:Name="RunModeComboBox" Width="120" IsEnabled="True">
                     <ComboBoxItem Content="Reviewer" IsSelected="True"/>
                     <ComboBoxItem Content="Developer"/>
                     <ComboBoxItem Content="Debug"/>
                 </ComboBox>
 
                 <Button x:Name="RunButton"
-        Content="Run Spellcheck"
-        Padding="10,3"
-        Margin="16,0,0,0"
-        Click="RunSpellcheck_Click" />
-
+            Content="Run Spellcheck"
+            Padding="10,3"
+            Margin="16,0,0,0"
+            Click="RunSpellcheck_Click"/>
             </WrapPanel>
 
         </StackPanel>
 
-        <Border Grid.Row="1" BorderBrush="Gray" BorderThickness="1" Padding="6" CornerRadius="4" Background="#FFF">
+        <Border BorderBrush="Gray" BorderThickness="1" Padding="6" CornerRadius="4" Background="#FFF" Grid.ColumnSpan="2" Margin="0,60,0,26">
             <TextBlock Text="Log:" FontWeight="Bold" />
         </Border>
 
         <RichTextBox x:Name="LogTextBox"
-             Grid.Row="2"
-             Margin="4"
-             VerticalAlignment="Stretch"
+             Margin="4,94,4,4"
              VerticalScrollBarVisibility="Auto"
              IsReadOnly="True"
              AcceptsReturn="True"
              FontFamily="Consolas"
-             FontSize="12">
+             FontSize="12" Grid.ColumnSpan="2" Grid.RowSpan="3">
 
             <RichTextBox.Document>
                 <FlowDocument PagePadding="0" />
